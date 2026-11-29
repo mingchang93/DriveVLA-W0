@@ -2738,3 +2738,28 @@ Sources: `train.log` in each run directory above (headers record seed, sampling 
 settings and data path; the `[DataSampling]` line records `data_seed`, `model_seed`, `samples` and
 `val_pairs`). Loss tails are the mean of the last 20 and last 100 logged `{'loss': ...}` values;
 holdout values are the last `eval_loss` of 16.
+
+## 2026-11-29 — disjoint-2VA BF16/HiF8 seed sweep execution snapshot
+
+Snapshot taken at **2026-11-29 10:48 CST**. `1` means completed; running and queued stages are
+shown explicitly. Paths use these roots:
+
+- `LMC=/mnt/sfs_turbo/lmc/runs`
+- `RUNS=/mnt/sfs_turbo/zyc/drivevla-w0-zyc/runs`
+- `OPS=/mnt/sfs_turbo/zyc/drivevla-w0-zyc/ops`
+- `EVAL=/mnt/sfs_turbo/zyc/drivevla-w0-zyc/navsim_workspace`
+
+| Arm | Seed | NuPlan pretrain and `train.log` | NAVSIM SFT and `train.log` | Full eval output dir | Launcher and operational log |
+|---|---:|---|---|---|---|
+| BF16 disjoint-2VA | 42 | 1 — `LMC/pt_bf16_holdout_20261128_s42/train.log` | 1 — `RUNS/sft_bf16pt_bf16sft_disjoint2va_20261129_s42/train.log` | Done, 12,146 scenes, PDMS 0.857166 — `EVAL/eval_bf16pt_bf16sft_disjoint2va_20261129_s42_full` | `OPS/run_a51_bf16_sft_queue_20261129.sh`; `OPS/run_a51_bf16_sft_queue_20261129.log` |
+| BF16 disjoint-2VA | 43 | 1 — `LMC/pt_bf16_holdout_20261128_s43/train.log` | 1 — `RUNS/sft_bf16pt_bf16sft_disjoint2va_20261129_s43/train.log` | Running on a53, 5,096+/12,146 JSONs — `EVAL/eval_bf16pt_bf16sft_disjoint2va_20261129_s43_full` | SFT: `OPS/run_a51_bf16_sft_queue_20261129.sh`; moved eval: `OPS/eval_bf16_s43_on_a53_20261129.sh`; logs: `OPS/run_a51_bf16_sft_queue_20261129.log`, `OPS/eval_bf16_s43_on_a53_20261129.log` |
+| BF16 disjoint-2VA | 44 | 1 — `LMC/pt_bf16_holdout_20261128_s44/train.log` | Running on a54, 905+/4,000 — `RUNS/sft_bf16pt_bf16sft_disjoint2va_20261129_s44/train.log` | Pending — `EVAL/eval_bf16pt_bf16sft_disjoint2va_20261129_s44_full` | `OPS/move_seed44_bf16_sft_to_a54_20261129.sh`; `OPS/move_seed44_bf16_sft_to_a54_20261129.log` |
+| HiF8 disjoint-2VA | 42 | 1 — `RUNS/pt_dts168_i10_disjoint2va_20261129_s42/train.log` | 1 — `RUNS/sft_dts168_i10_disjoint2va_20261129_s42/train.log` | Done, 12,146 scenes, PDMS 0.857737 — `EVAL/eval_dts168_i10_disjoint2va_20261129_s42_full` | SFT: `OPS/resume_pair_hif8_sft_eval_20261129.sh 42 a52`; log: `OPS/resume_pair_hif8_sft_eval_20261129_a52.log`; eval recovery: `OPS/eval_hif8_existing_queue_a54_20261129.sh` |
+| HiF8 disjoint-2VA | 43 | 1 — `RUNS/pt_dts168_i10_disjoint2va_20261129_s43/train.log` | Clean rerun queued on a53 — future log: `RUNS/sft_dts168_i10_disjoint2va_20261129_s43/train.log` | Pending — `EVAL/eval_dts168_i10_disjoint2va_20261129_s43_full` | `OPS/rerun_hif8_s43_on_a53_after_bf16_eval_20261129.sh` → `OPS/resume_pair_hif8_sft_eval_20261129.sh 43 a53`; logs: `OPS/rerun_hif8_s43_on_a53_after_bf16_eval_20261129.log`, `OPS/resume_pair_hif8_sft_eval_20261129_a53.log` |
+| HiF8 disjoint-2VA | 44 | 1 — `RUNS/pt_dts168_i10_disjoint2va_20261129_s44/train.log` | 1 — `RUNS/sft_dts168_i10_disjoint2va_20261129_s44/train.log` | Done, 12,146 scenes, PDMS 0.790734 — `EVAL/eval_dts168_i10_disjoint2va_20261129_s44_full` | SFT: `OPS/resume_pair_hif8_sft_eval_20261129.sh 44 a54`; log: `OPS/resume_pair_hif8_sft_eval_20261129_a54.log`; eval recovery: `OPS/eval_hif8_existing_queue_a54_20261129.sh` |
+
+For HiF8 seed 43, the failed a52 attempt occupied
+`RUNS/sft_dts168_i10_disjoint2va_20261129_s43/train.log`. After the BF16 seed-43 eval finished, the
+a53 waiter was to preserve it under
+`RUNS/incomplete_sft_dts168_i10_disjoint2va_20261129_s43_a52_20261129_104412/`; the original path
+would then be recreated by the clean a53 rerun.
