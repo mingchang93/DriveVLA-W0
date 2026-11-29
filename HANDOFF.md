@@ -2741,9 +2741,9 @@ holdout values are the last `eval_loss` of 16.
 
 ## 2026-11-29 — disjoint-2VA BF16/HiF8 seed sweep execution snapshot
 
-Snapshot taken at **2026-11-29 10:48 CST**; the BF16 seed-43 result was updated after it completed
-at **11:03 CST**. `1` means completed; running and queued stages are shown explicitly. Paths use
-these roots:
+Snapshot taken at **2026-11-29 10:48 CST**; the final results were added as the jobs completed,
+including BF16 seed 43 at **11:03 CST**, BF16 seed 44 at **12:26 CST**, and HiF8 seed 43 at
+**13:11 CST**. `1` means completed. Paths use these roots:
 
 - `LMC=/mnt/sfs_turbo/lmc/runs`
 - `RUNS=/mnt/sfs_turbo/zyc/drivevla-w0-zyc/runs`
@@ -2754,13 +2754,12 @@ these roots:
 |---|---:|---|---|---|---|
 | BF16 disjoint-2VA | 42 | 1 — `LMC/pt_bf16_holdout_20261128_s42/train.log` | 1 — `RUNS/sft_bf16pt_bf16sft_disjoint2va_20261129_s42/train.log` | Done, 12,146 scenes, PDMS 0.857166 — `EVAL/eval_bf16pt_bf16sft_disjoint2va_20261129_s42_full` | `OPS/run_a51_bf16_sft_queue_20261129.sh`; `OPS/run_a51_bf16_sft_queue_20261129.log` |
 | BF16 disjoint-2VA | 43 | 1 — `LMC/pt_bf16_holdout_20261128_s43/train.log` | 1 — `RUNS/sft_bf16pt_bf16sft_disjoint2va_20261129_s43/train.log` | Done, 12,146 scenes, PDMS 0.8537496127201603 — `EVAL/eval_bf16pt_bf16sft_disjoint2va_20261129_s43_full` | SFT: `OPS/run_a51_bf16_sft_queue_20261129.sh`; moved eval: `OPS/eval_bf16_s43_on_a53_20261129.sh`; logs: `OPS/run_a51_bf16_sft_queue_20261129.log`, `OPS/eval_bf16_s43_on_a53_20261129.log` |
-| BF16 disjoint-2VA | 44 | 1 — `LMC/pt_bf16_holdout_20261128_s44/train.log` | Running on a54, 905+/4,000 — `RUNS/sft_bf16pt_bf16sft_disjoint2va_20261129_s44/train.log` | Pending — `EVAL/eval_bf16pt_bf16sft_disjoint2va_20261129_s44_full` | `OPS/move_seed44_bf16_sft_to_a54_20261129.sh`; `OPS/move_seed44_bf16_sft_to_a54_20261129.log` |
+| BF16 disjoint-2VA | 44 | 1 — `LMC/pt_bf16_holdout_20261128_s44/train.log` | 1 — `RUNS/sft_bf16pt_bf16sft_disjoint2va_20261129_s44/train.log` | Done, 12,146 scenes, PDMS 0.8528533816859841 — `EVAL/eval_bf16pt_bf16sft_disjoint2va_20261129_s44_full` | `OPS/move_seed44_bf16_sft_to_a54_20261129.sh`; `OPS/move_seed44_bf16_sft_to_a54_20261129.log` |
 | HiF8 disjoint-2VA | 42 | 1 — `RUNS/pt_dts168_i10_disjoint2va_20261129_s42/train.log` | 1 — `RUNS/sft_dts168_i10_disjoint2va_20261129_s42/train.log` | Done, 12,146 scenes, PDMS 0.857737 — `EVAL/eval_dts168_i10_disjoint2va_20261129_s42_full` | SFT: `OPS/resume_pair_hif8_sft_eval_20261129.sh 42 a52`; log: `OPS/resume_pair_hif8_sft_eval_20261129_a52.log`; eval recovery: `OPS/eval_hif8_existing_queue_a54_20261129.sh` |
-| HiF8 disjoint-2VA | 43 | 1 — `RUNS/pt_dts168_i10_disjoint2va_20261129_s43/train.log` | Clean rerun queued on a53 — future log: `RUNS/sft_dts168_i10_disjoint2va_20261129_s43/train.log` | Pending — `EVAL/eval_dts168_i10_disjoint2va_20261129_s43_full` | `OPS/rerun_hif8_s43_on_a53_after_bf16_eval_20261129.sh` → `OPS/resume_pair_hif8_sft_eval_20261129.sh 43 a53`; logs: `OPS/rerun_hif8_s43_on_a53_after_bf16_eval_20261129.log`, `OPS/resume_pair_hif8_sft_eval_20261129_a53.log` |
+| HiF8 disjoint-2VA | 43 | 1 — `RUNS/pt_dts168_i10_disjoint2va_20261129_s43/train.log` | 1 — `RUNS/sft_dts168_i10_disjoint2va_20261129_s43/train.log` | Done, 12,146 scenes, PDMS 0.7469420067510896 — `EVAL/eval_dts168_i10_disjoint2va_20261129_s43_full` | `OPS/rerun_hif8_s43_on_a53_after_bf16_eval_20261129.sh` → `OPS/resume_pair_hif8_sft_eval_20261129.sh 43 a53`; logs: `OPS/rerun_hif8_s43_on_a53_after_bf16_eval_20261129.log`, `OPS/resume_pair_hif8_sft_eval_20261129_a53.log` |
 | HiF8 disjoint-2VA | 44 | 1 — `RUNS/pt_dts168_i10_disjoint2va_20261129_s44/train.log` | 1 — `RUNS/sft_dts168_i10_disjoint2va_20261129_s44/train.log` | Done, 12,146 scenes, PDMS 0.790734 — `EVAL/eval_dts168_i10_disjoint2va_20261129_s44_full` | SFT: `OPS/resume_pair_hif8_sft_eval_20261129.sh 44 a54`; log: `OPS/resume_pair_hif8_sft_eval_20261129_a54.log`; eval recovery: `OPS/eval_hif8_existing_queue_a54_20261129.sh` |
 
-For HiF8 seed 43, the failed a52 attempt occupied
-`RUNS/sft_dts168_i10_disjoint2va_20261129_s43/train.log`. After the BF16 seed-43 eval finished, the
-a53 waiter was to preserve it under
+For HiF8 seed 43, the failed a52 attempt originally occupied
+`RUNS/sft_dts168_i10_disjoint2va_20261129_s43/train.log`. The a53 waiter preserved it under
 `RUNS/incomplete_sft_dts168_i10_disjoint2va_20261129_s43_a52_20261129_104412/`; the original path
-would then be recreated by the clean a53 rerun.
+was then recreated by the clean a53 rerun.
