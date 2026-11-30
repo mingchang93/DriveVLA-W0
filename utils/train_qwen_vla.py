@@ -633,6 +633,23 @@ def train():
         rank0_print("[HiF8-DTS] 时钟回调已挂：on_step_end -> hif8_dts.tick()")
         rank0_print("[HiF8-DTS] %s" % _dts_clock.state())
 
+    # ── 探针的时钟：HIF8_LAYER 要用 global_step，call 计数不是步数 ──
+    # on_step_begin 在每优化步的 forward 之前触发一次（GA>1 时也是每步一次），
+    # 所以这里注入 global_step+1 正好是该步自己的编号。
+    try:
+        from models.quant import hif8_probe as _probe_clock
+    except Exception:
+        _probe_clock = None
+    if _probe_clock is not None and _probe_clock.LAYER_PATH:
+        from transformers import TrainerCallback as _ProbeTCB
+
+        class _Hif8ProbeStepCallback(_ProbeTCB):
+            def on_step_begin(self, args, state, control, **kwargs):
+                _probe_clock.set_step(int(state.global_step) + 1)
+
+        trainer.add_callback(_Hif8ProbeStepCallback())
+        rank0_print("[HiF8-Probe] 时钟回调已挂：on_step_begin -> set_step(global_step+1)")
+
     
     # ── 可选：NPU profiler（HIF8_PROFILE=1 时才开，默认路径不受影响）──
     # 配置照搬 di-qwen-mot 的 make_profiler（那边的配置有单测钉住）：

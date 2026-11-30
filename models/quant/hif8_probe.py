@@ -7,6 +7,13 @@
     HIF8_PROBE_MODULES=6         最多跟踪几个量化点（按首次出现顺序，默认 6）
     HIF8_PROBE_RANK=0            只有这个 rank 写（默认 0；-1 = 所有 rank）
 
+逐层逐步序列（HIF8_LAYER=<csv>，另一条窄表，可单独开）：
+    HIF8_LAYER_FROM=2000   从第几步开始（默认 0；步号由训练侧 set_step 注入）
+    HIF8_LAYER_EVERY=25    每多少步采一次
+    HIF8_LAYER_WIN=0       额外在 [FROM, FROM+WIN) 内每步都采（0=关）
+    HIF8_LAYER_ROLES=g,w   采哪些角色
+    列：step,role,label,numel,used,real,ratio,gnorm,zero_frac,zero_rows,ovr
+
 计数按「每个量化点自己的调用次数」，不需要往 Trainer 插钩子：GA=1 时一个点的
 x/w 每步各调一次、g 每步调一次，所以 call 数就等于步数。
 
@@ -300,7 +307,85 @@ def _st_record(role, label, x, call):
         return
 
 
+# ---- 逐层逐步序列（HIF8_LAYER=<csv> 开启，默认完全不生效）----
+# 一条窄表覆盖三件事：
+#   * 梯度零值率：zero_frac（全部元素里精确为 0 的占比）、zero_rows（整行为零的
+#     行占比）。只看 zero_frac 会被 padding/mask 的 96.5% 淹没，zero_rows 才动
+#     得像「某层死了」。
+#   * 每层梯度范数 gnorm：把 train.log 里那个全局 grad_norm 尖峰落到具体层。
+#   * DTS 的 scale 陈旧度：real = amax(x)/dst_max 是当前张量的理想 scale，
+#     used 是实际量化用的那个，ratio = used/real。ratio>1 量程没用满（精度白扔），
+#     ratio<1 会截断，配 ovr（超过 used*dst_max 的元素占比）一起看。
+# 时钟必须由训练侧注入（set_step，on_step_begin 调）：call 计数与 global_step
+# 不是一回事，没注入就一行也不写 —— 宁可不写，也不要写出错的步号。
+LAYER_PATH = os.environ.get("HIF8_LAYER", "")
+LAYER_EVERY = int(os.environ.get("HIF8_LAYER_EVERY", "25") or 25)
+LAYER_FROM = int(os.environ.get("HIF8_LAYER_FROM", "0") or 0)
+LAYER_WIN = int(os.environ.get("HIF8_LAYER_WIN", "0") or 0)
+LAYER_ROLES = tuple(t.strip() for t in
+                    os.environ.get("HIF8_LAYER_ROLES", "g,w").split(",") if t.strip())
+# 两个开关任一开启都要让量化器调 record()，所以对外暴露 ON 而不是改两处判定
+ON = ENABLED or bool(LAYER_PATH)
+_LAYER_HEAD = "step,role,label,numel,used,real,ratio,gnorm,zero_frac,zero_rows,ovr"
+_lfh = {"f": None}
+_step = {"n": -1}
+
+
+def set_step(n):
+    """训练侧每步注入 global_step（on_step_begin，forward 之前）。"""
+    _step["n"] = int(n)
+
+
+def _layer_out():
+    if _lfh["f"] is None:
+        f = io.open(LAYER_PATH, "a", encoding="utf-8", newline="\n")
+        if f.tell() == 0:
+            f.write(_LAYER_HEAD + "\n")
+        _lfh["f"] = f
+    return _lfh["f"]
+
+
+def _layer_record(role, label, x, scale, dst_max):
+    """HIF8_LAYER 一行。每层每点 4 次全张量扫描（abs/eq/norm/max），
+    默认 EVERY=25 摊到 1/25 步；WIN 是给「某段密集采样」用的一次性开关。"""
+    st = _step["n"]
+    if st < 0 or st < LAYER_FROM or role not in LAYER_ROLES:
+        return
+    every = 1 if (0 < LAYER_WIN and st < LAYER_FROM + LAYER_WIN) else LAYER_EVERY
+    if every > 1 and st % every:
+        return
+    try:
+        with torch.no_grad():
+            t = x.detach()
+            n_all = t.numel()
+            if n_all == 0:
+                return
+            s = float(scale.reshape(-1)[0]) if torch.is_tensor(scale) else float(scale)
+            if not s > 0:
+                return
+            a = t.abs()
+            amax = float(a.max())
+            if not amax > 0:
+                return
+            real = amax / float(dst_max)
+            gnorm = float(torch.linalg.vector_norm(t, dtype=torch.float32))
+            zf = float((t == 0).float().mean())
+            if t.dim() >= 2:
+                zr = float((t == 0).reshape(-1, t.shape[-1]).all(1).float().mean())
+            else:
+                zr = zf
+            ovr = float((a > s * float(dst_max)).float().mean())
+        _layer_out().write("%d,%s,%s,%d,%.6e,%.6e,%.6f,%.6e,%.5f,%.5f,%.3e\n"
+                           % (st, role, label, n_all, s, real, s / real,
+                              gnorm, zf, zr, ovr))
+        _layer_out().flush()
+    except Exception:
+        return
+
+
 def record(role, label, x, scale, dst_max):
+    if LAYER_PATH:
+        _layer_record(role, label, x, scale, dst_max)
     if STRUCT_PATH and _rank() == 0 and role in STRUCT_ROLES:
         _k = "%s|%s" % (role, label)
         if _k not in _st_cnt:

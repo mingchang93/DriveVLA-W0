@@ -117,7 +117,7 @@ def _quant(t: torch.Tensor, dst_max, role="?", label="?"):
         q, s = torch_npu.npu_dynamic_quant(
             t, dst_type=_HIF8, quant_mode="pertensor", dst_type_max=dst_max
         )
-        if _probe is not None and _probe.ENABLED:
+        if _probe is not None and _probe.ON:
             _probe.record(role, label, t, s, dst_max)
         return q, s
 
@@ -128,7 +128,7 @@ def _quant(t: torch.Tensor, dst_max, role="?", label="?"):
     # scale 即 npu_quantize 所除、npu_quant_matmul 所乘的那个值
     scale = (amax / float(dst_max)).contiguous()
     q = torch_npu.npu_quantize(t, scale, None, _HIF8, -1, True)
-    if _probe is not None and _probe.ENABLED:
+    if _probe is not None and _probe.ON:
         _probe.record(role, label, t, scale, dst_max)
     return q, scale
 

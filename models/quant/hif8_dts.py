@@ -122,7 +122,7 @@ def hif8_available() -> bool:
 
 def _probe_rec(point, x):
     """只读记录。role 从 label 后缀取，dst_max 用 point.target，与 CTS 侧同口径。"""
-    if _probe is None or not _probe.ENABLED:
+    if _probe is None or not _probe.ON:
         return
     try:
         _probe.record(point.label.rsplit(".", 1)[-1], point.label,
