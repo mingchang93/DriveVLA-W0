@@ -644,6 +644,23 @@ def train():
         rank0_print("[HiF8-DTS] 时钟回调已挂：on_step_end -> hif8_dts.tick()")
         rank0_print("[HiF8-DTS] %s" % _dts_clock.state())
 
+    # ── 早停：max_steps 用长臂的 8000（余弦分母才是长臂那个），到 STOP_AT_STEP 停 ──
+    # 只改 max_steps 不停，步数就变了；只改步数不改 max_steps，LR 曲线被压缩成一半
+    # （实测 4k 臂在 step 3000 的 LR 只有 8k 臂的 0.26 倍，全程均值 0.63 倍）。
+    # 两者必须分开设，4k 臂才是 8k 臂的真正前缀。
+    _stop_at = int(os.environ.get("STOP_AT_STEP", "0") or 0)
+    if _stop_at > 0:
+        from transformers import TrainerCallback as _StopTCB
+
+        class _StopAtStepCallback(_StopTCB):
+            def on_step_end(self, args, state, control, **kwargs):
+                if state.global_step >= _stop_at:
+                    control.should_training_stop = True
+
+        trainer.add_callback(_StopAtStepCallback())
+        rank0_print("[StopAt] 第 %d 步后停（max_steps=%d，调度器分母仍用它）"
+                    % (_stop_at, training_args.max_steps))
+
     # ── 探针的时钟：HIF8_LAYER 要用 global_step，call 计数不是步数 ──
     # on_step_begin 在每优化步的 forward 之前触发一次（GA>1 时也是每步一次），
     # 所以这里注入 global_step+1 正好是该步自己的编号。

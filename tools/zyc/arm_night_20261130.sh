@@ -46,13 +46,24 @@ die() {
 STAGE=startup
 
 npu_pids() {
-  npu-smi info 2>/dev/null |
-    awk '/Process id/{f=1;next} f && /^\| [0-9]+ +\| +[0-9]+ +\|/ {print $4}' |
-    grep -E '^[0-9]+$' | sort -n -u
+  # 这版驱动（npu-smi 25.1.rc3.1）的主表**不列进程**，只在 `-t proc-mem` 里列。
+  # 照抄 11-29 launcher 的解析（从主表 awk）会得到空集合：杀不到人，然后
+  # occupied() 也说空闲，臂就带着别人的 86 GB 启动、直接 OOM。实测 2026-11-30。
+  local i
+  for i in $(seq 0 7); do
+    npu-smi info -t proc-mem -i "$i" 2>/dev/null |
+      grep -oE 'Process id:[0-9]+' | cut -d: -f2
+  done | sort -n -u
 }
-occupied() {
-  npu-smi info 2>/dev/null |
-    awk '/Process id/{f=1;next} f && /^\| [0-9]+ +\| +[0-9]+ +\| {c++} END{print c+0}'
+
+hbm_max() {   # 8 张卡里最大的已用 HBM(MB)；空闲基线约 4.8 GB
+  npu-smi info 2>/dev/null | grep -oE '[0-9]+ +/ +98304' |
+    awk '{if ($1+0 > m) m=$1+0} END {print m+0}'
+}
+
+occupied() {  # 有卡的 HBM 超过阈值就算被占。进程表不可靠，HBM 才可靠。
+  npu-smi info 2>/dev/null | grep -oE '[0-9]+ +/ +98304' |
+    awk -v t="${FREE_HBM_MB:-8000}" '$1+0 > t {c++} END {print c+0}'
 }
 
 ensure_target_time() {
@@ -137,23 +148,26 @@ pretrain() {
 }
 
 # ── 本 node 的跑单 ────────────────────────────────────────────────────────────
-arm_A() {   # $1=model seed ; CTS, mb1 x 8, 4k
+arm_A() {   # $1=model seed ; CTS, mb1 x 8, 前 4k 步（max_steps=8000 + STOP_AT_STEP）
   local s=$1
-  pretrain "cts_mb1_2va_${TAGDATE}_s$s" 4000 32000 \
-    STEPS=4000 BS=1 GA=1 SEED="$s" HIF8=cts HIF8_IGNORE=lm_head
+  pretrain "cts_mb1_2va_${TAGDATE}_s$s" 4000 64000 \
+    STEPS=8000 STOP_AT_STEP=4000 BS=1 GA=1 SEED="$s" \
+    HIF8=cts HIF8_IGNORE=lm_head
 }
 
 arm_B() {   # $1=model seed $2=order seed ; DTS-196 i200, 4k, budget pinned to 768k
   local s=$1 o=$2
   pretrain "dts196_i200_abl_${TAGDATE}_s${s}_o${o}" 4000 768000 \
-    STEPS=4000 BS=12 GA=1 SEED="$s" ORDER_SEED="$o" NUPLAN_PAIR_SAMPLES=768000 \
+    STEPS=8000 STOP_AT_STEP=4000 BS=12 GA=1 SEED="$s" ORDER_SEED="$o" \
+    NUPLAN_PAIR_SAMPLES=768000 \
     HIF8=dts HIF8_IGNORE=lm_head HIF8_INTERVAL=200
 }
 
 arm_C() {   # $1=seed ; first 4k steps of the 11-29 arm, every probe on
   local s=$1 tag="dts196_i200_probe_${TAGDATE}_s$s" out=$RUNS/pt_$tag
   EXPECT_PROBE=1 pretrain "$tag" 4000 768000 \
-    STEPS=4000 BS=12 GA=1 SEED="$s" ORDER_SEED="$s" NUPLAN_PAIR_SAMPLES=768000 \
+    STEPS=8000 STOP_AT_STEP=4000 BS=12 GA=1 SEED="$s" ORDER_SEED="$s" \
+    NUPLAN_PAIR_SAMPLES=768000 \
     HIF8=dts HIF8_IGNORE=lm_head HIF8_INTERVAL=200 \
     HIF8_LAYER="$out/layer.csv" HIF8_LAYER_FROM=2000 HIF8_LAYER_EVERY=25 \
     HIF8_LAYER_WIN=200 HIF8_LAYER_ROLES=g,w \
@@ -167,11 +181,13 @@ arm_C() {   # $1=seed ; first 4k steps of the 11-29 arm, every probe on
 
 # 跑单是唯一真值：执行和日志都从这一份 plan 来，避免「plan 打印的字」和
 # 「实际跑的东西」两处漂移。语法 A:seed / B:seed:order / C:seed
+#
+# a52 不排程：用户 2026-11-30 指定 a52 已预留。腾出的臂压到 a53/a54。
 case "$NODE" in
-  a51) plan=(A:42 A:43 B:43:42) ;;
-  a52) plan=(A:44 B:44:42) ;;
-  a53) plan=(C:43 B:42:43) ;;
-  a54) plan=(C:44 B:42:44) ;;
+  a51) plan=(A:42 B:43:42 B:42:43) ;;
+  a52) plan=() ;;
+  a53) plan=(A:44 C:43 C:44) ;;
+  a54) plan=(A:43 B:44:42 B:42:44) ;;
 esac
 
 mkdir "$OPS/.$NODE.lock" 2>/dev/null || die "already armed: $OPS/.$NODE.lock"
@@ -179,7 +195,9 @@ trap 'rmdir "$OPS/.$NODE.lock" 2>/dev/null' EXIT
 rm -f "$OPS/${NODE}_NEEDS_ATTENTION"
 
 say "===== ARMED node=$NODE target=$TARGET_AT ====="
-say "plan: ${plan[*]}"
+say "plan: ${plan[*]:-<none>}"
+say "HBM used max now: $(hbm_max) MB (threshold ${FREE_HBM_MB:-8000})"
+[ "${#plan[@]}" -eq 0 ] && { say "no arms scheduled on $NODE; exiting"; exit 0; }
 ensure_target_time
 kill_npu_holders
 
