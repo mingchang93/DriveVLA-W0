@@ -386,7 +386,7 @@ def _layer_record(role, label, x, scale, dst_max):
                 z.sum().reshape(1),
                 zrows.reshape(1),
                 (a > (sc * float(dst_max)).to(t.dtype)).sum().reshape(1),
-            ]).cpu().tolist()
+            ]).reshape(-1).cpu().tolist()
         used, amax, gnorm, nz, nzero_rows, novr = [float(v) for v in vals]
         if not used > 0 or not amax > 0:
             return
