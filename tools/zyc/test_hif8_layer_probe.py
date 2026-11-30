@@ -52,8 +52,9 @@ r = rows()
 assert len(r) == 1, r
 step, role, label, numel, u, real, ratio, gn, zf, zr, ovr = r[0]
 assert (step, role, label, numel) == ("2000", "g", "L.g", "6"), r[0]
-assert abs(float(u) - used) < 1e-9, u
-assert abs(float(real) - 3.0 / 224.0) < 1e-9, real
+# csv 是 %.6e/%.6f，往返后只剩 7 位有效数字，容差按此定
+assert abs(float(u) - used) < 1e-6, u
+assert abs(float(real) - 3.0 / 224.0) < 1e-6, real
 assert abs(float(ratio) - 2.0 / 3.0) < 1e-4, ratio     # used/real
 assert abs(float(gn) - 10 ** 0.5) < 1e-4, gn           # 未做 mean/normalize
 assert abs(float(zf) - 4.0 / 6.0) < 1e-5, zf
