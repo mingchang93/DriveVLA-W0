@@ -7,13 +7,12 @@
 # PIDs holding NPUs (TERM, then KILL survivors) and never touches a container,
 # then runs its node's list sequentially, validating each arm before the next.
 #
-# Arms:
+# arms:
 #   A  CTS, mb 1 x 8 = gbs 8, disjoint_2va, 4k steps, ignore lm_head
 #   B  DTS-196 i200, mb 12 x 8 = gbs 96, order/weights ablation, 4k steps
-#      (pair budget pinned to 768,000 so each cell is the first 4k steps of the
-#       corresponding 8k config -- see NUPLAN_PAIR_SAMPLES in train_qwen_vla.py)
-#   C  DTS-196 i200, 8k steps, exact reproduction of the 11-29 s43/s44 arms,
-#      with every probe writer on
+#   C  DTS-196 i200, 4k steps, the first half of the 11-29 s43/s44 arms, with
+#      every probe writer on. Reproduced by pinning the pair budget to 768,000:
+#      without the pin a 4k arm draws 384,000 pairs and reshuffles the stream.
 set -uo pipefail
 export TZ=Asia/Shanghai
 
@@ -151,10 +150,10 @@ arm_B() {   # $1=model seed $2=order seed ; DTS-196 i200, 4k, budget pinned to 7
     HIF8=dts HIF8_IGNORE=lm_head HIF8_INTERVAL=200
 }
 
-arm_C() {   # $1=seed ; exact 11-29 reproduction at 8k, every probe on
+arm_C() {   # $1=seed ; first 4k steps of the 11-29 arm, every probe on
   local s=$1 tag="dts196_i200_probe_${TAGDATE}_s$s" out=$RUNS/pt_$tag
-  EXPECT_PROBE=1 pretrain "$tag" 8000 768000 \
-    STEPS=8000 BS=12 GA=1 SEED="$s" ORDER_SEED="$s" NUPLAN_PAIR_SAMPLES=768000 \
+  EXPECT_PROBE=1 pretrain "$tag" 4000 768000 \
+    STEPS=4000 BS=12 GA=1 SEED="$s" ORDER_SEED="$s" NUPLAN_PAIR_SAMPLES=768000 \
     HIF8=dts HIF8_IGNORE=lm_head HIF8_INTERVAL=200 \
     HIF8_LAYER="$out/layer.csv" HIF8_LAYER_FROM=2000 HIF8_LAYER_EVERY=25 \
     HIF8_LAYER_WIN=200 HIF8_LAYER_ROLES=g,w \
@@ -166,20 +165,33 @@ arm_C() {   # $1=seed ; exact 11-29 reproduction at 8k, every probe on
   EXPECT_PROBE=
 }
 
+# 跑单是唯一真值：执行和日志都从这一份 plan 来，避免「plan 打印的字」和
+# 「实际跑的东西」两处漂移。语法 A:seed / B:seed:order / C:seed
+case "$NODE" in
+  a51) plan=(A:42 A:43 B:43:42) ;;
+  a52) plan=(A:44 B:44:42) ;;
+  a53) plan=(C:43 B:42:43) ;;
+  a54) plan=(C:44 B:42:44) ;;
+esac
+
 mkdir "$OPS/.$NODE.lock" 2>/dev/null || die "already armed: $OPS/.$NODE.lock"
 trap 'rmdir "$OPS/.$NODE.lock" 2>/dev/null' EXIT
 rm -f "$OPS/${NODE}_NEEDS_ATTENTION"
 
 say "===== ARMED node=$NODE target=$TARGET_AT ====="
+say "plan: ${plan[*]}"
 ensure_target_time
 kill_npu_holders
 
-case "$NODE" in
-  a51) arm_A 42; arm_B 43 42; arm_B 42 44 ;;
-  a52) arm_A 43; arm_B 44 42; arm_B 42 43 ;;
-  a53) arm_A 44; arm_C 43 ;;
-  a54) arm_C 44 ;;
-esac
+for item in "${plan[@]}"; do
+  IFS=: read -r kind p1 p2 <<<"$item"
+  case "$kind" in
+    A) arm_A "$p1" ;;
+    B) arm_B "$p1" "$p2" ;;
+    C) arm_C "$p1" ;;
+    *) die "bad plan item: $item" ;;
+  esac
+done
 
 STAGE=done
 say "===== COMPLETE node=$NODE ====="
