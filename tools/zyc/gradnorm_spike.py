@@ -4,9 +4,10 @@
 用法：
     python tools/zyc/gradnorm_spike.py <train.log> [--csv <layer.csv>] [--k 5] [--win 50]
 
-判据只有一条：x_t > k * median(x_{t-win..t-1})，且 x_t 高于全局中位数。
-k 默认 5。基线统计一起打出来，方便判断 k 选得合不合适 —— 尖峰判据本身没有
-普适阈值，它只回答「这一步比最近 win 步的典型值高了几倍」。
+判据两条，任一命中就报（见 spikes()）：
+    local  = x_t > k  * 前 win 步的中位数   (k 默认 5)
+    global = x_t > gk * 全程序中位数        (gk 默认 10)
+阈值没有普适值，脚本只回答「这一步比最近 win 步高几倍 / 比全程高几倍」。
 """
 import argparse
 import re
@@ -26,16 +27,24 @@ def read_gn(path):
     return v
 
 
-def spikes(v, k, win):
-    """返回 [(step, x, 前 win 步中位数, 倍数)]。前 10 步不足以定基线，跳过。"""
+def spikes(v, k, win, gk):
+    """两条判据，任一条命中就报。返回 [(step, x, 前 win 步中位数, 倍数, tag)]。
+
+    local  = x_t > k * 前 win 步中位数：抓「相对最近」的跳变，跟得上基线的衰减。
+    global = x_t > gk * 全局中位数：抓绝对离群。只有 local 会漏掉「一路衰减中某个
+             值仍远高于全程序中位数」的情况 —— 实测一条 8000 步日志 p99 是全程序中
+             位数的 16 倍，local 判据 0 命中，因为前 10 步的基线本身就高。
+    """
+    gmed = st.median(v)
     out = []
     for i, x in enumerate(v):
         prev = v[max(0, i - win):i]
-        if len(prev) < 10:
-            continue
-        med = st.median(prev)
-        if med > 0 and x > k * med:
-            out.append((i + 1, x, med, x / med))
+        med = st.median(prev) if prev else 0.0
+        loc = len(prev) >= 10 and med > 0 and x > k * med
+        glo = gmed > 0 and x > gk * gmed
+        if loc or glo:
+            tag = "both" if (loc and glo) else ("local" if loc else "global")
+            out.append((i + 1, x, med, x / med if med > 0 else 0.0, tag))
     return out
 
 
@@ -62,6 +71,7 @@ def main():
     ap.add_argument("log")
     ap.add_argument("--csv", default="")
     ap.add_argument("--k", type=float, default=5.0)
+    ap.add_argument("--gk", type=float, default=10.0)
     ap.add_argument("--win", type=int, default=50)
     ap.add_argument("--top", type=int, default=5)
     a = ap.parse_args()
@@ -74,17 +84,18 @@ def main():
           % (len(v), st.median(v), sorted(v)[int(len(v) * 0.99)],
              max(v), v.index(max(v)) + 1))
 
-    sp = spikes(v, a.k, a.win)
-    print("尖峰（>%g x 前%d步中位数）：%d 个" % (a.k, a.win, len(sp)))
-    for step, x, med, r in sp[:40]:
-        print("  step %d  grad_norm %.6g  基线 %.6g  %5.2fx" % (step, x, med, r))
+    sp = spikes(v, a.k, a.win, a.gk)
+    print("尖峰（local >%g x 前%d步中位数 或 global >%g x 全程序中位数）：%d 个"
+          % (a.k, a.win, a.gk, len(sp)))
+    for step, x, med, r, tag in sp[:40]:
+        print("  step %d  grad_norm %.6g  基线 %.6g  %6.2fx  %s" % (step, x, med, r, tag))
     if len(sp) > 40:
         print("  … 其余 %d 个略" % (len(sp) - 40))
 
     if not a.csv:
         return
-    want = read_csv(a.csv, [s for s, _, _, _ in sp])
-    for step, x, med, r in sp[:20]:
+    want = read_csv(a.csv, [s[0] for s in sp])
+    for step, x, med, r, tag in sp[:20]:
         rows = want.get(step) or []
         if not rows:
             print("  step %d  csv 里没有这一行（EVERY/ROLES/FROM 得对上）" % step)
