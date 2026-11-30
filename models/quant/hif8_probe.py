@@ -318,6 +318,8 @@ def _st_record(role, label, x, call):
 #     ratio<1 会截断，配 ovr（超过 used*dst_max 的元素占比）一起看。
 # 时钟必须由训练侧注入（set_step，on_step_begin 调）：call 计数与 global_step
 # 不是一回事，没注入就一行也不写 —— 宁可不写，也不要写出错的步号。
+# 只有 HIF8_PROBE_RANK 那个 rank 写：ZeRO 下 role=w 的张量是分片，rank0 的
+# amax/‖w‖ 只是它自己那片；role=g 不参与切分，各 rank 形状相同但内容不同。
 LAYER_PATH = os.environ.get("HIF8_LAYER", "")
 LAYER_EVERY = int(os.environ.get("HIF8_LAYER_EVERY", "25") or 25)
 LAYER_FROM = int(os.environ.get("HIF8_LAYER_FROM", "0") or 0)
@@ -350,6 +352,9 @@ def _layer_record(role, label, x, scale, dst_max):
     默认 EVERY=25 摊到 1/25 步；WIN 是给「某段密集采样」用的一次性开关。"""
     st = _step["n"]
     if st < 0 or st < LAYER_FROM or role not in LAYER_ROLES:
+        return
+    # 只有一个 rank 写，沿用 HIF8_PROBE_RANK（默认 0；-1 = 所有 rank 各写各的）
+    if ONLY_RANK >= 0 and _rank() != ONLY_RANK:
         return
     every = 1 if (0 < LAYER_WIN and st < LAYER_FROM + LAYER_WIN) else LAYER_EVERY
     if every > 1 and st % every:
