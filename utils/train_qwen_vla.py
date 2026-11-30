@@ -560,7 +560,18 @@ def train():
                 * world_size
                 * int(training_args.gradient_accumulation_steps)
             )
-            data_args.nuplan_pair_sample_count = int(training_args.max_steps) * global_batch
+            _budget = int(training_args.max_steps) * global_batch
+            _pin = os.environ.get("NUPLAN_PAIR_SAMPLES", "").strip()
+            if _pin:
+                # 钉住 pair 预算，让 4k 步的臂等于 8k 臂的前 4k 步。不钉的话预算随
+                # max_steps 变，而顺序是 randperm(num_pair_samples)，长度一变整条
+                # 重排 —— 实测 4k 与 8k 只共享第 1 个样本（2026-11-30）。
+                data_args.nuplan_pair_sample_count = int(_pin)
+                rank0_print(
+                    "[DataSampling] pair budget PINNED by NUPLAN_PAIR_SAMPLES=%d "
+                    "(max_steps x gbs would give %d)" % (int(_pin), _budget))
+            else:
+                data_args.nuplan_pair_sample_count = _budget
         rank0_print(
             "[DataSampling] nuplan_pair_sampling=%s mode=%s data_seed=%d "
             "model_seed=%d samples=%s holdout_validation=%s val_pairs=%s"
