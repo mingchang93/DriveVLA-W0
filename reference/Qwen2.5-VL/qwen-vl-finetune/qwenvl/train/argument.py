@@ -107,5 +107,11 @@ class TrainingArguments(transformers.TrainingArguments):
     mm_projector_lr: Optional[float] = None
     vision_tower_lr: Optional[float] = None
     dataloader_shuffle: bool = field(default=True)
+    # Ablation knob: NuPlan pair ORDER only. Defaults to --seed, so leaving it
+    # unset keeps the historical behaviour where --seed permutes the pair set.
+    pair_order_seed: Optional[int] = field(
+        default=None,
+        metadata={"help": "Seed for the NuPlan training-pair permutation. Defaults to --seed."},
+    )
     save_only_model: bool = field(default=False, metadata={"help": "Save only model weights, not optimizer states"})
     min_learning_rate: Optional[float] = field(default=None)

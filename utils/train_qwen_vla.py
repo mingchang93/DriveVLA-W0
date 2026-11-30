@@ -545,7 +545,12 @@ def train():
         # Dataset-side randomness must not inherit the model seed. Without an
         # explicit data seed, retain the historical nuPlan anchor seed of 42.
         data_args.seed = int(training_args.data_seed if training_args.data_seed is not None else 42)
-        data_args.model_seed = int(training_args.seed)
+        # Pair order is separately ablatable; leaving it unset keeps --seed as the order seed.
+        data_args.model_seed = int(
+            training_args.seed
+            if training_args.pair_order_seed is None
+            else training_args.pair_order_seed
+        )
         if data_args.nuplan_pair_sampling:
             if training_args.max_steps <= 0:
                 raise ValueError("--nuplan_pair_sampling requires a fixed positive --max_steps")

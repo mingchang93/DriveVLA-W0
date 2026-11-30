@@ -129,6 +129,7 @@ PAIR_SAMPLING=${PAIR_SAMPLING:-0}
 if [ "$PAIR_SAMPLING" = "1" ]; then
   DATA_SEED=${DATA_SEED:-42}
   PAIR_SAMPLING_MODE=${PAIR_SAMPLING_MODE:-disjoint_2va}
+  ORDER_SEED=${ORDER_SEED:-$SEED}
   DATA_ARGS+=(
     --nuplan_pair_sampling True
     --nuplan_pair_sampling_mode "$PAIR_SAMPLING_MODE"
@@ -137,8 +138,9 @@ if [ "$PAIR_SAMPLING" = "1" ]; then
     --nuplan_validation_seed "$NUPLAN_VALIDATION_SEED"
     --nuplan_validation_pair_count "$NUPLAN_VALIDATION_PAIRS"
     --data_seed "$DATA_SEED"
+    --pair_order_seed "$ORDER_SEED"
   )
-  echo "  数据采样: pair-level mode=$PAIR_SAMPLING_MODE, DATA_SEED=$DATA_SEED 固定 pair 集合, SEED=$SEED 只改变其顺序" | tee -a "$OUT/train.log"
+  echo "  数据采样: pair-level mode=$PAIR_SAMPLING_MODE, DATA_SEED=$DATA_SEED 固定 pair 集合, ORDER_SEED=$ORDER_SEED 只改变其顺序" | tee -a "$OUT/train.log"
 elif [ -n "${DATA_SEED:-}" ]; then
   DATA_ARGS+=(--data_seed "$DATA_SEED")
   echo "  数据采样: scene-level, DATA_SEED=$DATA_SEED" | tee -a "$OUT/train.log"
