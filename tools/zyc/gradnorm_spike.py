@@ -87,10 +87,16 @@ def main():
     sp = spikes(v, a.k, a.win, a.gk)
     print("尖峰（local >%g x 前%d步中位数 或 global >%g x 全程序中位数）：%d 个"
           % (a.k, a.win, a.gk, len(sp)))
-    for step, x, med, r, tag in sp[:40]:
+    # warmup 段 lr≈0、梯度还没落下来，整段都会命中 global 判据；先数清楚再列，
+    # 免得 40 行 warmup 把后面真正的尖峰挤出屏幕。
+    early = [s for s in sp if s[0] <= 50]
+    late = [s for s in sp if s[0] > 50]
+    print("  前 50 步内 %d 个（warmup，一般不算问题），第 51 步之后 %d 个"
+          % (len(early), len(late)))
+    for step, x, med, r, tag in (early[:5] + late)[:40]:
         print("  step %d  grad_norm %.6g  基线 %.6g  %6.2fx  %s" % (step, x, med, r, tag))
     if len(sp) > 40:
-        print("  … 其余 %d 个略" % (len(sp) - 40))
+        print("  … 共 %d 个，其余略" % len(sp))
 
     if not a.csv:
         return
