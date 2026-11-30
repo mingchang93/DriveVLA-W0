@@ -2763,3 +2763,84 @@ For HiF8 seed 43, the failed a52 attempt originally occupied
 `RUNS/sft_dts168_i10_disjoint2va_20261129_s43/train.log`. The a53 waiter preserved it under
 `RUNS/incomplete_sft_dts168_i10_disjoint2va_20261129_s43_a52_20261129_104412/`; the original path
 was then recreated by the clean a53 rerun.
+
+## 2026-11-30 — two-node 196/i200 pretrain and paired 196/168 SFT sweep (PASS)
+
+All nine jobs completed on **a53/a54 only**. The queue started on 2026-11-29 and finished at
+**2026-11-30 07:46:47 CST**.
+
+### Recipe
+
+- All pretrains: HiF8 DTS-196, interval 200, `disjoint_2va`, `data_seed=42`,
+  model seeds 42 / 43 / 44, 8,000 steps.
+- Arm A: SFT 4,000 steps with HiF8 DTS-196, interval 200, from that seed's new pretrain.
+- Arm B: SFT 4,000 steps with HiF8 DTS-168, interval 10, from the same seed's new pretrain.
+- All six ARM A/B evaluations are full navtest: 12,146 successful scenes each.
+- Shared queue implementation: `OPS/worker_hif8_two_node_queue_20261129.sh`.
+- SFT/eval implementation: `OPS/run_hif8_sft_eval_from_196pt_20261129.sh`.
+
+### Execution matrix
+
+This table covers only the new 2026-11-29/30 batch. The BF16 references used for comparison were
+not rerun in this batch. Paths use these roots:
+
+- `RUNS=/mnt/sfs_turbo/zyc/drivevla-w0-zyc/runs`
+- `OPS=/mnt/sfs_turbo/zyc/drivevla-w0-zyc/ops`
+- `EVAL=/mnt/sfs_turbo/zyc/drivevla-w0-zyc/navsim_workspace`
+
+| Arm | Seed | NuPlan pretrain and `train.log` | NAVSIM SFT and `train.log` | Full eval output dir | Launcher and operational log |
+|---|---:|---|---|---|---|
+| 196/i200 PT → 196/i200 SFT | 42 | 1 — `RUNS/pt_dts196_i200_disjoint2va_20261129_s42/train.log` (a54) | 1 — `RUNS/sft_dts196_i200_disjoint2va_20261129_s42/train.log` (a53) | Done, 12,146 scenes, PDMS 0.849062563658086 — `EVAL/eval_dts196_i200_disjoint2va_20261129_s42_full` | Queue: `OPS/worker_hif8_two_node_queue_20261129.sh`; run log: `OPS/run_dts196_i200_disjoint2va_20261129_s42_a53.log` |
+| 196/i200 PT → 168/i10 SFT | 42 | 1 — `RUNS/pt_dts196_i200_disjoint2va_20261129_s42/train.log` (a54) | 1 — `RUNS/sft_dts196i200pt_dts168i10sft_disjoint2va_20261129_s42/train.log` (a53) | Done, 12,146 scenes, PDMS 0.8506379800259279 — `EVAL/eval_dts196i200pt_dts168i10sft_disjoint2va_20261129_s42_full` | Queue: `OPS/worker_hif8_two_node_queue_20261129.sh`; run log: `OPS/run_dts196i200pt_dts168i10sft_disjoint2va_20261129_s42_a53.log` |
+| 196/i200 PT → 196/i200 SFT | 43 | 1 — `RUNS/pt_dts196_i200_disjoint2va_20261129_s43/train.log` (a53) | 1 — `RUNS/sft_dts196_i200_disjoint2va_20261129_s43/train.log` (a53) | Done, 12,146 scenes, PDMS 0.7809840742171176 — `EVAL/eval_dts196_i200_disjoint2va_20261129_s43_full` | Queue: `OPS/worker_hif8_two_node_queue_20261129.sh`; run log: `OPS/run_dts196_i200_disjoint2va_20261129_s43_a53.log` |
+| 196/i200 PT → 168/i10 SFT | 43 | 1 — `RUNS/pt_dts196_i200_disjoint2va_20261129_s43/train.log` (a53) | 1 — `RUNS/sft_dts196i200pt_dts168i10sft_disjoint2va_20261129_s43/train.log` (a54) | Done, 12,146 scenes, PDMS 0.7747079011689364 — `EVAL/eval_dts196i200pt_dts168i10sft_disjoint2va_20261129_s43_full` | Queue: `OPS/worker_hif8_two_node_queue_20261129.sh`; run log: `OPS/run_dts196i200pt_dts168i10sft_disjoint2va_20261129_s43_a54.log` |
+| 196/i200 PT → 196/i200 SFT | 44 | 1 — `RUNS/pt_dts196_i200_disjoint2va_20261129_s44/train.log` (a54) | 1 — `RUNS/sft_dts196_i200_disjoint2va_20261129_s44/train.log` (a53) | Done, 12,146 scenes, PDMS 0.7820692239789385 — `EVAL/eval_dts196_i200_disjoint2va_20261129_s44_full` | Queue: `OPS/worker_hif8_two_node_queue_20261129.sh`; run log: `OPS/run_dts196_i200_disjoint2va_20261129_s44_a53.log` |
+| 196/i200 PT → 168/i10 SFT | 44 | 1 — `RUNS/pt_dts196_i200_disjoint2va_20261129_s44/train.log` (a54) | 1 — `RUNS/sft_dts196i200pt_dts168i10sft_disjoint2va_20261129_s44/train.log` (a54) | Done, 12,146 scenes, PDMS 0.7842670890078374 — `EVAL/eval_dts196i200pt_dts168i10sft_disjoint2va_20261129_s44_full` | Queue: `OPS/worker_hif8_two_node_queue_20261129.sh`; run log: `OPS/run_dts196i200pt_dts168i10sft_disjoint2va_20261129_s44_a54.log` |
+
+Operational summary logs:
+
+- Queue: `OPS/two_node_hif8_queue_20261129.log`
+- a53 worker: `OPS/two_node_hif8_worker_a53_20261129.log`
+- a54 worker: `OPS/two_node_hif8_worker_a54_20261129.log`
+- Archive: `OPS/hif8_optim_state_archive_20261129.log`
+
+### Results
+
+| Seed | SFT recipe | PDMS | Eval JSON files |
+|---:|---|---:|---:|
+| 42 | DTS-196 / i200 | 0.849062563658086 | 36,438 |
+| 42 | DTS-168 / i10 | 0.8506379800259279 | 36,438 |
+| 43 | DTS-196 / i200 | 0.7809840742171176 | 36,438 |
+| 43 | DTS-168 / i10 | 0.7747079011689364 | 36,438 |
+| 44 | DTS-196 / i200 | 0.7820692239789385 | 36,438 |
+| 44 | DTS-168 / i10 | 0.7842670890078374 | 36,438 |
+
+Across seeds:
+
+- 196/i200 mean PDMS: **0.804039**, range **0.068078**.
+- 168/i10 mean PDMS: **0.803204**, range **0.075930**.
+- The 168-minus-196 delta is +0.001575 at seed 42, -0.006276 at seed 43, and +0.002198
+  at seed 44. The recipe ordering flips, so this seed sweep does not establish a stable
+  winner between the two SFT precision recipes.
+
+### Run directories
+
+Relative to `RUNS=/mnt/sfs_turbo/zyc/drivevla-w0-zyc/runs`:
+
+| Seed | 196/i200 pretrain | 196/i200 SFT | 168/i10 SFT |
+|---:|---|---|---|
+| 42 | `pt_dts196_i200_disjoint2va_20261129_s42` | `sft_dts196_i200_disjoint2va_20261129_s42` | `sft_dts196i200pt_dts168i10sft_disjoint2va_20261129_s42` |
+| 43 | `pt_dts196_i200_disjoint2va_20261129_s43` | `sft_dts196_i200_disjoint2va_20261129_s43` | `sft_dts196i200pt_dts168i10sft_disjoint2va_20261129_s43` |
+| 44 | `pt_dts196_i200_disjoint2va_20261129_s44` | `sft_dts196_i200_disjoint2va_20261129_s44` | `sft_dts196i200pt_dts168i10sft_disjoint2va_20261129_s44` |
+
+### Operational notes
+
+- P42 and P43 finished pretraining successfully at 19:23 and 19:21 on 11-29, but an obsolete
+  validator expected all refresh records in `train.log`; DTS only prints refresh 1-3. The
+  checkpoints were validated directly, the false failed markers were cleared, and the queue
+  resumed at 21:39.
+- Intermediate DeepSpeed optimizer states were moved off SFS to a53 local disk and linked back,
+  preserving checkpoint contents while keeping the shared filesystem available. No completed
+  checkpoint, JSON, score, or evaluation output was deleted.
+- Final queue state contains `done_P42`, `done_P43`, `done_P44`, and all six `done_S*` markers,
+  plus `ALL_DONE`.
