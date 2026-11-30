@@ -12,6 +12,8 @@ cd /mnt/sfs_turbo/lmc/DriveVLA-W0
 
 STEPS=${STEPS:-4}
 OUT=${OUT:-$PWD/logs/smoke_hif8_layer_20261130}
+# 容器里没有激活 venv 时 torchrun 不在 PATH 上，这里补一下（可用 VENV 覆盖）
+export PATH="${VENV:-/mnt/sfs_turbo/lmc/venv-hif8}/bin:$PATH"
 export DEVICE=npu HCCL_DETERMINISTIC=TRUE INF_NAN_MODE_ENABLE=1
 export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
 export PYTHONPATH="$PWD:$PWD/reference/Qwen2.5-VL/qwen-vl-finetune${PYTHONPATH:+:$PYTHONPATH}"
