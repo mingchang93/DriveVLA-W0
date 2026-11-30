@@ -28,8 +28,8 @@ def rows():
         return [ln.strip().split(",") for ln in f if ln.strip()][1:]
 
 
-# g: [[0,0,1],[0,0,3]] -> 6 元素、4 个零、1 整行为零、amax=3、‖g‖=sqrt(10)
-g = torch.tensor([[0.0, 0.0, 1.0], [0.0, 0.0, 3.0]])
+# g: [[0,0,3],[0,0,0]] -> 6 元素、5 个零、1 整行为零、amax=3、‖g‖=3
+g = torch.tensor([[0.0, 0.0, 3.0], [0.0, 0.0, 0.0]])
 used = 2.0 / 224.0        # 举例：stale scale
 dst = 224.0
 
@@ -56,8 +56,8 @@ assert (step, role, label, numel) == ("2000", "g", "L.g", "6"), r[0]
 assert abs(float(u) - used) < 1e-6, u
 assert abs(float(real) - 3.0 / 224.0) < 1e-6, real
 assert abs(float(ratio) - 2.0 / 3.0) < 1e-4, ratio     # used/real
-assert abs(float(gn) - 10 ** 0.5) < 1e-4, gn           # 未做 mean/normalize
-assert abs(float(zf) - 4.0 / 6.0) < 1e-5, zf
+assert abs(float(gn) - 3.0) < 1e-4, gn                   # 未做 mean/normalize
+assert abs(float(zf) - 5.0 / 6.0) < 1e-5, zf
 assert abs(float(zr) - 0.5) < 1e-5, zr
 # used*dst_max = 2.0，只有 3.0 那个元素越界
 assert abs(float(ovr) - 1.0 / 6.0) < 1e-5, ovr
