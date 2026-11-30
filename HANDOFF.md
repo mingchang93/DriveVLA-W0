@@ -1972,6 +1972,40 @@ needs the per-layer amax distributions of the 132 and 168 pretrains compared sid
 5. Second seed on row 3 CTS-168 before the 2.57 pd figure is quoted as a fixed number.
 
 
+## 2026-11-18/19 — gbs 8 (mb 1 × 8): the two CTS runs at MBS = 1
+
+A sweep of the 215 `train.log` under `/mnt/sfs_turbo/{lmc,zyc}/*/runs/` (2026-11-30) found
+five at micro-batch 1. Three belong to this family in ZYC's checkout
+(`zyc/drivevla-w0-zyc`), and two of them are CTS. **Neither this file nor
+`HANDOFF-hif8-2026-11-13.md` records any HiF8 arm below mb 12 (pretrain) or bs 6 (SFT)** —
+every CTS arm written up elsewhere is mb 12 × 8 = gbs 96 or bs 6 × 8 = gbs 48.
+
+| run | hif8 | batch | steps | status |
+|---|---|---|---|---|
+| `runs/pt_night_gbs8_cts` | `cts`, ignore `lm_head` | 8 cards × mb 1 × ga 1 = **gbs 8** | 8000/8000 | complete, log 2026-11-19 04:07, 8000 `grad_norm` lines, 6.4 G checkpoint |
+| `runs/pt_night_smoke_gbs8` | `cts` | same | 53 | smoke, 2026-11-18 22:26 |
+| `runs/pt_night_gbs8_bf16` | off | same | 8000/8000 | bf16 control, 2026-11-19 02:12 |
+| `runs/sft_night_gbs8_cts` | `cts` interval 10, ignore `lm_head` | **bs 6** × 8 = gbs 48 | 4000/4000 | `TRAIN_EXIT=0`, 2026-11-18 21:46 |
+
+The SFT carries "gbs8" in its name, but its own micro-batch is 6 — the tag names the
+pretrain it was chained to, not its batch.
+
+`navsim_workspace/eval_night_gbs8_cts_full/json_output/` holds 36,438 JSONs, i.e. a full
+navtest pass (12,146 scenes × 3), but no scored summary is stored in that directory — so
+this arm has eval artifacts and **no published PDMS**.
+
+Not established:
+
+- Which checkpoint `sft_night_gbs8_cts` started from. It finished 11-18 21:46, before
+  `pt_night_gbs8_cts` ended 11-19 04:07, so it cannot have consumed that arm's final weights.
+- Whether the gbs-8 family was ever scored with `metrics7.py` / `submetrics.py`.
+
+Reading note: `pt_night_gbs8_cts` is the only CTS pretrain on record at a global batch of 8,
+12× below the gbs 96 that every 2x2 / `r2` / seed-sweep arm used. A per-step `grad_norm`
+or loss comparison against those arms is confounded by batch, so read this arm against
+`pt_night_gbs8_bf16` — same batch, same seed 42, `deterministic=True` in both logs.
+
+
 ## 2026-11-19 — DTS row 2 and row 3 re-run at pretrain lr 5e-5, refresh-clock verification, one unstable cell
 
 > **2026-11-24 correction — the 11-16 comparison column is not DTS.**
