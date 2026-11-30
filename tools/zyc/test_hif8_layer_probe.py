@@ -59,8 +59,8 @@ assert abs(float(ratio) - 2.0 / 3.0) < 1e-4, ratio     # used/real
 assert abs(float(gn) - 3.0) < 1e-4, gn                   # 未做 mean/normalize
 assert abs(float(zf) - 5.0 / 6.0) < 1e-5, zf
 assert abs(float(zr) - 0.5) < 1e-5, zr
-# used*dst_max = 2.0，只有 3.0 那个元素越界
-assert abs(float(ovr) - 1.0 / 6.0) < 1e-5, ovr
+# used*dst_max = 2.0，只有 3.0 那个元素越界；ovr 是 %.3e，容差 1e-4
+assert abs(float(ovr) - 1.0 / 6.0) < 1e-4, ovr
 
 # 4) 非整除步不写
 P.set_step(2001)
