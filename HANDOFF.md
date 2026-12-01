@@ -2922,11 +2922,19 @@ exactly as intended — **64,000** for the CTS arms (4,000 × gbs 8) and **768,0
 
 ### Ablation design and the reference cell
 
+End-EMA (alpha 0.99) at step 4,000 in each cell; figure
+`visualizations/loss-trajectories/ablation-order-weights.png`.
+
 | | order 42 | order 43 | order 44 |
 |---|---|---|---|
-| weights 42 | (42,42) — **reused**, not rerun | (42,43) — a51 | (42,44) — a52 |
-| weights 43 | (43,42) — a51 | (43,43) = `probe_s43` | — |
-| weights 44 | (44,42) — a52 | — | (44,44) = `probe_s44` |
+| weights 42 | (42,42) · **1.4093** — reused, not rerun | (42,43) · **1.4071** — a51 | (42,44) · **1.5109** — a52 |
+| weights 43 | (43,42) · **1.5046** — a51 | (43,43) · **1.4986** = `probe_s43` | — |
+| weights 44 | (44,42) · **1.5051** — a52 | — | (44,44) · **1.5085** = `probe_s44` |
+
+Spread across each axis of the grid: **weights 0.0957**, **order 0.1038**, **diagonal 0.0992**
+nats. The two knobs move the 4k-step loss by the same amount, so neither dominates; the pattern is
+"every cell involving 44 sits at ~1.50-1.51, (42,42) and (42,43) at ~1.41, and (43,*) at ~1.50",
+which does not separate into a clean weights term plus an order term at two seeds per axis.
 
 - "Weights" is `--seed` only: `set_reproducibility` runs before the model is built, dropout is
   removed, determinism is on.
@@ -2974,6 +2982,10 @@ dense window 2,000-2,200, roles `g` and `w`); `dw.csv`, `elem.csv`, `struct.csv`
   the 500-step prefix are the evidence.
 - They do **not** support any accuracy comparison: these are 4k-step pretrains with no SFT and no
   evaluation. The final-batch losses in the table are single-step values, not converged losses.
+- On the ablation the numbers support a *magnitude* claim only: weights and order each move the
+  4k-step end-EMA by ~0.10 nats, comparable to each other and to the diagonal. They do not support
+  a direction or a variance decomposition — 5 cells, two of which are shared, cannot separate the
+  two terms, and the (42,44) cell breaks the "seed 42 is low" reading.
 - The CTS arms are `gbs 8` while everything else is `gbs 96`, so their loss level is not comparable
   across recipes. Among the three CTS seeds the end-EMA (alpha 0.99) at step 4,000 is 1.7060 /
   1.7029 / 1.6622 — spread **0.0438 nats**, with the curves overlapping through the 2,500-4,000 tail
