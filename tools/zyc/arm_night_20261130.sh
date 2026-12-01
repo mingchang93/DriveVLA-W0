@@ -108,6 +108,7 @@ kill_npu_holders() {
 pretrain() {
   local tag=$1 expect_steps=$2 expect_samples=$3; shift 3
   local out=$RUNS/pt_$tag
+  local ex steps quant samples clock
   local -a e=(
     MODEL="$MODEL" GC=False NPROC=8 LOGSTEP=1 DATALOADER_PIN_MEMORY=False
     SAVE_STRATEGY=steps SAVE_STEPS=1000
@@ -119,14 +120,27 @@ pretrain() {
   e+=("$@")
 
   STAGE="pt_$tag"
-  [ -e "$out" ] && die "output already exists: $out"
+  if [ -e "$out" ]; then
+    ex=$(grep -aoE 'TRAIN_EXIT=[0-9]+' "$out/train.log" 2>/dev/null | tail -1 || true)
+    steps=$(tr -d '\r' <"$out/train.log" 2>/dev/null | grep -c learning_rate || true)
+    if [ "$ex" = "TRAIN_EXIT=0" ] && [ "$steps" = "$expect_steps" ]; then
+      say "$tag already completed ($steps steps); skipping"
+      return 0
+    fi
+    if compgen -G "$out/checkpoint-*" >/dev/null; then
+      [ ! -f "$out/train.log" ] ||
+        mv "$out/train.log" "$out/train.log.attempt-$(date '+%Y%m%d_%H%M%S')"
+      say "$tag resuming from latest checkpoint in $out"
+    else
+      die "output exists without a resumable checkpoint: $out"
+    fi
+  fi
   [ "$(occupied)" -eq 0 ] || die "NPUs occupied before $tag: $(npu_pids | tr '\n' ' ')"
   say ">>> $tag  ($*)"
   docker exec -w "$ROOT" zyc-w0 env "${e[@]}" \
     bash tools/zyc/run_stage1_pretrain_seed.sh >"$OPS/$tag.out" 2>&1
   local rc=$?
 
-  local ex steps quant samples clock
   ex=$(grep -aoE 'TRAIN_EXIT=[0-9]+' "$out/train.log" | tail -1)
   steps=$(grep -ac learning_rate "$out/train.log")
   quant=$(grep -ac '量化 196 个 Linear' "$out/train.log")
@@ -144,6 +158,13 @@ pretrain() {
     [ -s "$out/layer.csv" ] || die "$tag wrote no layer.csv"
     say "$tag probe rows: $(($(wc -l <"$out/layer.csv") - 1))"
   fi
+  # Device teardown can lag trainer exit by a few seconds after the final
+  # checkpoint/model write. Wait for the driver to report the idle baseline
+  # instead of failing a successful arm immediately.
+  for _ in $(seq 1 60); do
+    [ "$(occupied)" -eq 0 ] && break
+    sleep 2
+  done
   [ "$(occupied)" -eq 0 ] || die "NPUs still occupied after $tag"
 }
 
@@ -164,7 +185,9 @@ arm_B() {   # $1=model seed $2=order seed ; DTS-196 i200, 4k, budget pinned to 7
 }
 
 arm_C() {   # $1=seed ; first 4k steps of the 11-29 arm, every probe on
-  local s=$1 tag="dts196_i200_probe_${TAGDATE}_s$s" out=$RUNS/pt_$tag
+  local s=$1
+  local tag="dts196_i200_probe_${TAGDATE}_s$s"
+  local out="$RUNS/pt_$tag"
   EXPECT_PROBE=1 pretrain "$tag" 4000 768000 \
     STEPS=8000 STOP_AT_STEP=4000 BS=12 GA=1 SEED="$s" ORDER_SEED="$s" \
     NUPLAN_PAIR_SAMPLES=768000 \
@@ -182,12 +205,13 @@ arm_C() {   # $1=seed ; first 4k steps of the 11-29 arm, every probe on
 # 跑单是唯一真值：执行和日志都从这一份 plan 来，避免「plan 打印的字」和
 # 「实际跑的东西」两处漂移。语法 A:seed / B:seed:order / C:seed
 #
-# a52 不排程：用户 2026-11-30 指定 a52 已预留。腾出的臂压到 a53/a54。
+# 2026-11-30 用户改回四机：每臂保留一次，按 B/C 重臂各两把、
+# A 轻臂分摊到 a53/a54，平衡四台机的预计完成时间。
 case "$NODE" in
-  a51) plan=(A:42 B:43:42 B:42:43) ;;
-  a52) plan=() ;;
-  a53) plan=(A:44 C:43 C:44) ;;
-  a54) plan=(A:43 B:44:42 B:42:44) ;;
+  a51) plan=(B:43:42 B:42:43) ;;
+  a52) plan=(B:44:42 B:42:44) ;;
+  a53) plan=(A:42 A:43 C:43) ;;
+  a54) plan=(A:44 C:44) ;;
 esac
 
 mkdir "$OPS/.$NODE.lock" 2>/dev/null || die "already armed: $OPS/.$NODE.lock"

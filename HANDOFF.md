@@ -2878,3 +2878,123 @@ Relative to `RUNS=/mnt/sfs_turbo/zyc/drivevla-w0-zyc/runs`:
   checkpoint, JSON, score, or evaluation output was deleted.
 - Final queue state contains `done_P42`, `done_P43`, `done_P44`, and all six `done_S*` markers,
   plus `ALL_DONE`.
+
+## 2026-11-30/12-01 — MBS1 CTS and the DTS-196/i200 order-vs-weights ablation, four nodes (PASS)
+
+Nine nuPlan pretrain arms on a51-a54, armed at **01:00 CST** and finished at **06:53 CST**. This
+batch is **pretrain only**: no SFT, no navtest evaluation, so nothing here carries a PDMS number.
+
+`a51`/`a52` were fully held by other tenants' jobs before the start; the queue clears holders by PID
+(`TERM`, then `KILL` survivors) and never touches a container.
+
+### Recipe
+
+- All arms: `disjoint_2va`, `data_seed=42`, `model_seed` and pair-order seed as listed, `ignore
+  lm_head` → **196 Linear quantized**, `GC=False`, `LOGSTEP=1`.
+- **A** = CTS, `mb 1 × 8 = gbs 8`. **B, C** = HiF8 DTS-196 interval 200, `mb 12 × 8 = gbs 96`.
+- Every arm trains **4,000 steps with `max_steps=8000` plus `STOP_AT_STEP=4000`**, so the cosine
+  denominator and the 400-step warmup stay the 8k arm's (see "Why the arms are written this way").
+- Checkpoints: `save_strategy=steps`, `save_steps=1000` → `checkpoint-1000/2000/3000/4000`,
+  weights plus optimizer state, `save_total_limit=5`.
+- Launcher: `tools/zyc/arm_night_20261130.sh <node>`; one process per node, plans read from a single
+  array so the logged `plan:` line cannot drift from what runs.
+
+### Execution matrix
+
+Paths use these roots: `RUNS=/mnt/sfs_turbo/lmc/runs/night_20261130`,
+`LMC=/mnt/sfs_turbo/lmc/runs`, `ZRUNS=/mnt/sfs_turbo/zyc/drivevla-w0-zyc/runs`,
+`OPS=/mnt/sfs_turbo/lmc/ops_night_20261130`.
+
+| Arm | Node | seed / order | Batch | Wall | Final-batch loss / grad_norm (step 4,000) | Run dir |
+|---|---|---:|---|---:|---|---|
+| CTS | a53 | 42 / 42 | gbs 8 | 1h03 | 1.1668 / 5.71 | `pt_cts_mb1_2va_20261130_s42` |
+| CTS | a53 | 43 / 43 | gbs 8 | 1h02 | 1.7589 / 6.99 | `pt_cts_mb1_2va_20261130_s43` |
+| CTS | a54 | 44 / 44 | gbs 8 | 1h02 | 0.9102 / 5.67 | `pt_cts_mb1_2va_20261130_s44` |
+| DTS-196 i200 | a51 | 43 / 42 | gbs 96 | 2h55 | 1.6551 / 2.37 | `pt_dts196_i200_abl_20261130_s43_o42` |
+| DTS-196 i200 | a51 | 42 / 43 | gbs 96 | 2h56 | 1.5226 / 2.36 | `pt_dts196_i200_abl_20261130_s42_o43` |
+| DTS-196 i200 | a52 | 44 / 42 | gbs 96 | 2h56 | 1.5316 / 2.30 | `pt_dts196_i200_abl_20261130_s44_o42` |
+| DTS-196 i200 | a52 | 42 / 44 | gbs 96 | 2h56 | 1.4843 / 2.32 | `pt_dts196_i200_abl_20261130_s42_o44` |
+| DTS-196 i200 + probes | a53 | 43 / 43 | gbs 96 | 2h59 | 1.6511 / 2.33 | `pt_dts196_i200_probe_20261130_s43` |
+| DTS-196 i200 + probes | a54 | 44 / 44 | gbs 96 | 2h54 | 1.3934 / 2.33 | `pt_dts196_i200_probe_20261130_s44` |
+
+All nine: `TRAIN_EXIT=0`, 4,000 steps, `量化 196 个 Linear`, checkpoints 1000-4000, and pair budget
+exactly as intended — **64,000** for the CTS arms (4,000 × gbs 8) and **768,000** for arms B and C.
+
+### Ablation design and the reference cell
+
+| | order 42 | order 43 | order 44 |
+|---|---|---|---|
+| weights 42 | (42,42) — **reused**, not rerun | (42,43) — a51 | (42,44) — a52 |
+| weights 43 | (43,42) — a51 | (43,43) = `probe_s43` | — |
+| weights 44 | (44,42) — a52 | — | (44,44) = `probe_s44` |
+
+- "Weights" is `--seed` only: `set_reproducibility` runs before the model is built, dropout is
+  removed, determinism is on.
+- "Order" is `--pair_order_seed`, which changes only `randperm(num_pair_samples)`, never the pair set.
+- The (42,42) cell is `ZRUNS/pt_dts196_i200_disjoint2va_20261129_s42` (8k, 196 Linear, i200); its
+  first 4,000 steps are the cell, which the prefix test below verifies rather than assumes.
+
+### Why the arms are written this way (both changes are in the repo)
+
+1. **`NUPLAN_PAIR_SAMPLES` pins the pair budget.** The budget is `max_steps × gbs` and the order is
+   `randperm(num_pair_samples)`, so a 4k arm otherwise draws 384,000 pairs and reshuffles the whole
+   stream. Measured with `tools/zyc/audit_nuplan_pair_sampling.py`, same seeds: the 768,000 set starts
+   `1464916, 418769, 2408965, …` and the 384,000 set `1464916, 314641, 2265227, …` — identical only
+   at the first sample; `order_sha256` `93c35291…` vs `a4d97841…`. Pinning to 768,000 makes the 4k
+   arms consume the 8k arm's exact prefix.
+2. **`STOP_AT_STEP` decouples steps from the LR horizon.** `cosine_with_min_lr` is parameterised by
+   `max_steps` and `warmup_steps` is a fixed 400, so a 4k arm would train at a 2× compressed schedule
+   (mean LR 0.509 of peak vs 0.805; at step 3,000 0.195 vs 0.743). With `max_steps=8000` +
+   `STOP_AT_STEP=4000` the LR at every step equals the 8k arm's, and the callback ordering in
+   `reference/transformers/.../trainer.py` (on_step_end 2753 → save 2754 → break 2770) means the
+   stopping step still writes its checkpoint.
+
+### Verification runs
+
+| Run | Steps | Result |
+|---|---:|---|
+| `LMC/smoke_hif8_layer` | 4 | probe CSV end-to-end under HiF8-DTS: 168 layers × 2 roles per step |
+| pin check | 2 | `[DataSampling] pair budget PINNED by NUPLAN_PAIR_SAMPLES=768000` reaches the dataset |
+| stop check | 2 | stops after step 2 **and** `checkpoint-2` exists → the save is not preempted |
+| `LMC/prefix_warmup_20261130_s43` | 500 | vs `ZRUNS/pt_dts196_i200_disjoint2va_20261129_s43`: **500/500 exact, max abs Δloss = 0.0** |
+
+The 500-step prefix is the load-bearing one: it shows the 4k recipe reproduces the 11-29 arm's first
+500 steps bit-for-bit at the log's 4-decimal precision, i.e. same data order, same init, same LR.
+
+### Probe artefacts (arms C)
+
+`probe.csv` 2,880 rows; `layer.csv` 14.7 MB covering steps **2,000-4,000** (every 25 steps, plus the
+dense window 2,000-2,200, roles `g` and `w`); `dw.csv`, `elem.csv`, `struct.csv` present.
+`coh.csv` is **absent** on both: `hif8_coh` needs `hif8_grid.json`, which is not on these nodes.
+
+### What these numbers do and do not support
+
+- They do support that the ablation grid is complete and that every cell ran the intended data
+  stream, budget and schedule — the per-arm assertions (196 Linear, exact samples, exact steps) and
+  the 500-step prefix are the evidence.
+- They do **not** support any accuracy comparison: these are 4k-step pretrains with no SFT and no
+  evaluation. The final-batch losses in the table are single-step values, not converged losses.
+- The CTS arms are `gbs 8` while everything else is `gbs 96`, so their loss level is not comparable
+  across recipes. Among the three CTS seeds the end-EMA (alpha 0.99) at step 4,000 is 1.7060 /
+  1.7029 / 1.6622 — spread **0.0438 nats**, with the curves overlapping through the 2,500-4,000 tail
+  (`visualizations/loss-trajectories/cts-mb1-seed-families.png`). The much wider spread in the
+  table's final-batch column (0.9102-1.7589) is single-batch noise, not a seed effect.
+- They do not support "a resumed 4k arm equals the 8k arm": the DTS scale state is deliberately not
+  checkpointed (`ScalePoint` holds plain attributes, not buffers), so a resume re-seeds scales and
+  restarts the interval-200 clock while the CTS arms have no such state.
+
+### Operational notes
+
+- `npu-smi 25.1.rc3.1` does **not** list processes in its main table; PIDs only appear under
+  `npu-smi info -t proc-mem -i N`. The holder-kill and occupancy checks were rewritten accordingly
+  (occupancy = cards with HBM above 8 GB; idle baseline ~4.8 GB). The inherited main-table parser
+  returned an empty set and would have started arms on cards holding ~86 GB.
+- Before the 01:00 start, a51 (97 GB) and a52 (98 GB) and a54 (98 GB) were fully held by other
+  tenants' containers; the kill cleared them and all four nodes ran to completion.
+- The queue was re-planned during the evening by hand; the plan actually executed is the `plan:` line
+  in each `OPS/<node>.log`.
+
+Sources: `train.log` in each run directory (headers record seed, order seed, sampling mode and HiF8
+recipe; `[DataSampling]` records `data_seed`, `model_seed`, `samples`); `OPS/<node>.log` for the
+arm-by-arm validation lines; `OPS/FINAL_AUDIT.txt` and `OPS/MONITOR.md` for the closing audit.
+
