@@ -3010,3 +3010,116 @@ Sources: `train.log` in each run directory (headers record seed, order seed, sam
 recipe; `[DataSampling]` records `data_seed`, `model_seed`, `samples`); `OPS/<node>.log` for the
 arm-by-arm validation lines; `OPS/FINAL_AUDIT.txt` and `OPS/MONITOR.md` for the closing audit.
 
+## 2026-12-02 — CTS-196 mb12 order ablation on disjoint_2va, four nodes (PASS)
+
+Seven nuPlan 2VA pretrain arms on a51-a54, armed at **01:00 CST** and finished at **06:52 CST**. This
+batch is **pretrain only**: no SFT, no navtest evaluation, so nothing here carries a PDMS number.
+
+The grid is the CTS control of the 11-30/12-01 DTS-196 i200 ablation: same seven cells, same pair set,
+same budget, same schedule; the only change is `HIF8=cts` instead of `HIF8=dts interval=200`.
+`a51`/`a52` were fully held by other tenants' jobs before the start; the queue clears holders by PID
+(`TERM`, then `KILL` survivors) and never touches a container.
+
+### Recipe
+
+- All arms: `disjoint_2va`, `data_seed=42` (**one pair set for all seven**), `SEED` x `ORDER_SEED` as
+  listed, `ignore lm_head` -> **196 Linear quantized** (301 in bf16), `GC=False`, `LOGSTEP=1`.
+- `mb 12 x 8 = gbs 96`, `STEPS=8000` plus `STOP_AT_STEP=4000`: 4,000 steps on the 8k cosine, so the LR
+  at every step equals the 8k arm's (see "Why the arms are written this way" in the 11-30 section).
+- Pair budget pinned to **768,000**; a 4k arm consumes 384,000 draws, i.e. the first half of the 8k
+  stream. `ORDER_SEED` only permutes `randperm(num_pair_samples)`; it never changes the pair set.
+- Checkpoints: `save_strategy=steps`, `save_steps=1000` -> `checkpoint-1000/2000/3000/4000`, weights
+  plus DeepSpeed optimizer state (8 ZeRO shards), `scheduler.pt` and `rng_state_*.pth`. `save_total_limit`
+  is 5, so all four survive.
+- Probes on for every arm: `probe.csv` (every 25 steps, 6 modules, rank 0), `layer.csv` (steps
+  2,000-4,000, every 25, window 200, roles `g,w`), `elem.csv` (10), `struct.csv` (50), `dw.csv`.
+  `coh.csv` is absent on every arm: `hif8_coh` needs `hif8_grid.json`, which is not on these nodes
+  (same as the 11-30 probe arms).
+- Launcher: `tools/zyc/arm_cts_mb12_order_20261202.sh <a51|a52|a53|a54>`, one process per node, plans
+  read from a single array so the logged `plan:` line cannot drift from what runs.
+
+### Execution matrix
+
+Paths use these roots: `RUNS=/mnt/sfs_turbo/lmc/runs/cts_mb12_20261202`,
+`OPS=/mnt/sfs_turbo/lmc/ops_cts_mb12_20261202`.
+
+| Node | model / order | Batch | Window (CST) | Wall | Final-batch loss / grad_norm (step 4,000) | End-EMA (alpha 0.99) | Run dir |
+|---|---|---:|---|---:|---|---:|---|
+| a51 | 42 / 42 | gbs 96 | 01:00:18 - 03:58:32 | 2h58 | 1.6213 / 2.31 | 1.5012 | `pt_cts196_mb12_ds42_s42_o42` |
+| a51 | 42 / 43 | gbs 96 | 03:58:42 - 06:52:07 | 2h53 | 1.5261 / 2.44 | 1.4034 | `pt_cts196_mb12_ds42_s42_o43` |
+| a52 | 42 / 44 | gbs 96 | 01:00:14 - 03:57:18 | 2h57 | 1.4055 / 2.36 | 1.4165 | `pt_cts196_mb12_ds42_s42_o44` |
+| a52 | 43 / 42 | gbs 96 | 03:57:28 - 06:52:25 | 2h55 | 1.5863 / 2.37 | 1.4458 | `pt_cts196_mb12_ds42_s43_o42` |
+| a53 | 43 / 43 | gbs 96 | 01:00:19 - 03:58:30 | 2h58 | 1.6694 / 2.30 | 1.5077 | `pt_cts196_mb12_ds42_s43_o43` |
+| a53 | 44 / 42 | gbs 96 | 03:58:39 - 06:50:18 | 2h52 | 1.4237 / 2.34 | 1.4168 | `pt_cts196_mb12_ds42_s44_o42` |
+| a54 | 44 / 44 | gbs 96 | 01:00:24 - 03:56:12 | 2h56 | 1.3852 / 2.34 | 1.5078 | `pt_cts196_mb12_ds42_s44_o44` |
+
+All seven: `TRAIN_EXIT=0`, 4,000 steps, `量化 196 个 Linear`, `samples=768000`, `checkpoint-4000` with
+`global_step 4000`, `probe.csv` 2,880 data rows, `layer.csv` ~12.7 MB, root safetensors present.
+Batch wall 5 h 52 m. Two arms per node on a51-a53, one on a54, which then idles (the flattest split of
+seven arms over four nodes).
+
+### Grid
+
+End-EMA (alpha 0.99) at step 4,000 in each cell:
+
+| | order 42 | order 43 | order 44 |
+|---|---|---|---|
+| weights 42 | (42,42) **1.5012** | (42,43) **1.4034** | (42,44) **1.4165** |
+| weights 43 | (43,42) **1.4458** | (43,43) **1.5077** | — |
+| weights 44 | (44,42) **1.4168** | — | (44,44) **1.5078** |
+
+Spread across the grid: overall **0.1044** nats (1.4034 - 1.5078). Per axis: order at weights 42,
+0.0978; weights at order 42, 0.0844; diagonal, 0.0066.
+
+### Checkpointing and resume
+
+- Every arm wrote `checkpoint-1000/2000/3000/4000` (46 GB each, 189 GB per arm) with the full ZeRO-1
+  optimizer state, `scheduler.pt` and eight `rng_state_*.pth`, so a crashed arm resumes exactly.
+- `utils/train_qwen_vla.py:751` chooses `trainer.train(resume_from_checkpoint=True)` whenever
+  `checkpoint-*` exists, and the queue moves the failed attempt's `train.log` to `.attempt-<ts>` before
+  relaunching, so the resume does not overwrite the evidence.
+- Resume was verified end to end before the batch on an idle node: 2 steps -> `checkpoint-1`,
+  `checkpoint-2`; relaunch logged `Checkpoint found, resuming training...` and finished at
+  `global_step 4` with `checkpoint-3/4` and `TRAIN_EXIT=0`.
+- CTS keeps no cross-step scale state (unlike DTS, whose `ScalePoint` is not checkpointed), so a CTS
+  resume is exact.
+- `save_total_limit` is 5 and a 4k arm emits four checkpoints, so the final one is always retained.
+
+### What these numbers do and do not support
+
+- They do support that the seven-cell grid ran as specified: one pair set (`data_seed=42`), the intended
+  order seed per cell, the intended budget (384,000 draws from a 768,000 pinned set), 4,000 steps on the
+  8k LR horizon, and 196 Linear quantized in every arm. The per-arm assertions in `OPS/<node>.log` and
+  the `[DataSampling]` line in each `train.log` are the evidence.
+- They do **not** support any accuracy comparison: pretrain-only, no SFT and no evaluation.
+- On the grid the numbers support a *magnitude* claim only. Order moves the 4k end-EMA by ~0.10 nats at
+  fixed weights and weights move it by ~0.08 at fixed order, while the diagonal itself spans only 0.007;
+  the pattern is "every cell involving order 43 or 44 at weights 43/44 sits at ~1.50-1.51, (42,43) sits
+  lowest at 1.4034", which does not decompose into a clean weights term plus an order term.
+- They do not support a comparison against the 11-30 DTS-196 i200 grid as a loss delta alone: the
+  precision differs, and that section's own end-EMAs (1.4071-1.5109) sit in the same band. The useful
+  contrast is per cell (CTS vs DTS at the same seed pair), and it needs both batches' checkpoints in an
+  SFT+eval to mean anything.
+- They do not support "a resumed 4k arm equals the 8k arm": the arms are 4k by construction, and the
+  prefix property is inherited from the pinned budget, not measured here.
+
+### Operational notes
+
+- At 01:00 each node TERM'd then KILLed the 8 PIDs holding its NPUs (the exact lists are in
+  `OPS/<node>.log`, `cleanup round=1`; they are not contiguous, e.g. a54 skips 726204), confirmed
+  `NPUs cleared after round=1`, and never touched a container.
+- No arm failed and no retry was used; no `<node>_NEEDS_ATTENTION` marker was written.
+- a53 finished its second arm at 06:50 and a51/a52 at 06:52; the queue's `COMPLETE node=<n> (all arms)`
+  line is present on all four nodes.
+- Disk: 189 GB per arm (4 checkpoints plus the root model), ~1.3 TB for the batch, against 6.2 TB free.
+- Monitoring ran every 30 min, including the pre-start window; one status read used a malformed path
+  (`..._s<seed>` instead of `..._s42`) and reported `steps=0` for three running arms. That was a
+  monitor-command bug, not a training fault: the next read with the correct paths showed 1,239-1,271
+  steps and `checkpoint-1000` on all three.
+
+Sources: `train.log` in each run directory above (header records seed, order seed, sampling mode,
+budget and probe settings; `[DataSampling]` records `data_seed`, `model_seed`, `samples`);
+`OPS/<node>.log` for the 01:00 cleanup PIDs, the per-arm `exit=/quant196=/samples=` validation lines and
+the `COMPLETE` markers; `checkpoint-4000/trainer_state.json` for `global_step 4000`; `probe.csv`,
+`layer.csv`, `elem.csv`, `struct.csv`, `dw.csv` for the probe artefacts.
+
