@@ -3123,3 +3123,197 @@ budget and probe settings; `[DataSampling]` records `data_seed`, `model_seed`, `
 the `COMPLETE` markers; `checkpoint-4000/trainer_state.json` for `global_step 4000`; `probe.csv`,
 `layer.csv`, `elem.csv`, `struct.csv`, `dw.csv` for the probe artefacts.
 
+
+## 2026-12-03 — BF16 mb12 matched 4k reference and the per-sample shared-scale probe (pretrain only, no eval)
+
+Two deliverables today, and the first one changes the premise of the second.
+
+1. The three **BF16 mb12 4k arms** that the 12-02 CTS grid never had a matched reference for.
+2. The plan's **P1 cross-rank amax probe** and **P2b per-sample shared-scale probe**, run on the
+   matched CTS/BF16 step-4000 checkpoints.
+
+Pretrain only: no SFT, no navtest, no PDMS. Every number below is 4,000 steps of nuPlan 2VA on the
+8k cosine (gbs 96, mb 12, `disjoint_2va`, `data_seed=42`, 768,000 pinned pairs), with the pair set
+and order seed equal on both sides of every comparison.
+
+### The matched BF16 re-run removes most of the "CTS gap"
+
+End-EMA (alpha 0.99, `E_1 = L_1`) at step 4,000, same data, same seed pair, only the precision differs:
+
+| seed / order | BF16 12-03 (`holdout=0`) | CTS 12-02 (`holdout=0`) | CTS − BF16 |
+|---|---:|---:|---:|
+| 42 / 42 | **1.5014** | **1.5012** | −0.0002 |
+| 43 / 43 | **1.4103** | **1.5077** | +0.0974 |
+| 44 / 44 | **1.5139** | **1.5078** | −0.0061 |
+
+This is the comparison the 12-02 section could not make. The plan's `+7.35 %` at seed 42 came from
+comparing the 12-02 CTS arm against the **11-28** BF16 arms, and those two generations do not share
+data: the 11-28 arms ran `holdout_validation=True` (5 % log holdout, `val_pairs=4096`, eval every 500),
+the 12-02/12-03 arms run `holdout_validation=False`. Recomputing the 11-28 logs with the same EMA
+script reproduces the plan's numbers exactly (1.3984 / 1.4016 / 1.4235), so the difference is the
+holdout, not the arithmetic: **the seed-42 gap was a cross-generation comparison**, and at matched
+data it is zero within 0.0002 nats. Seed 44 is also zero (−0.006). Only seed 43 shows a real +0.097
+nats, and there BF16 is the outlier: 1.4103 is 0.09-0.10 below the other two BF16 arms, while the three
+CTS arms sit in a 0.006 band.
+
+### Probe setup (applies to Q1-Q3 below)
+
+- **P1** — 200 steps of CTS-4000 s42_o42 and of DTS-196 i200 `s42_o43`
+  (`runs/night_20261130/pt_dts196_i200_abl_20261130_s42_o43/checkpoint-4000`); `hif8_probe` expanded
+  `{rank}` and added a `rank` column, `HIF8_PROBE_RANK=-1` → 8 ranks in one file. 28,800 rows each,
+  aggregated to 3,600 `(call, label, role)` rows with min/max amax across ranks.
+- **P2b** — `models/quant/shared_scale_probe.py`, attached before the Trainer wraps the model
+  (`utils/train_qwen_vla.py:539`) by `VLA_SHARED_SCALE_PROBE`. For each hooked Linear it captures the
+  layer **input** (`role=x`) and **grad_output** (`role=g`), splits `[B,L,H]` into 12 samples, and
+  writes `amax_all, amax_valid, Ab, R, top1, e_input, e_output` per sample under three recipes:
+  `shared` = `Ab/dst_max`, `sample` = `a_i/dst_max`, `token` = `row_amax/dst_max`, with
+  `dst_max=15` forward and `224` backward. Error is `e_input = ||q−x||/||x||` and
+  `e_output = ||W(q−x)||/||Wx||` on at most 256 valid tokens per sample. `R_i = Ab/a_i`.
+- 5 steps, 12 samples, rank 0, layers **0/7/14/21/27** × `q_proj`/`o_proj`/`mlp.down_proj` → 15
+  positions × 2 roles × 3 recipes × 60 samples = **5,400 rows** per run.
+- Batch conditions: `mixed` = 12 distinct logs (the real pair set, `nuplan_processed_data_ndarray.pkl`);
+  `same_log` = 12 distinct segments of one log; `same_segment` = 12 truncated copies of one 200-frame
+  segment (`2021.05.12.19.36.12_veh-35_00005_00204_seg_000`) so all 480 pair draws come from one entry.
+  Segment/log IDs for the two synthetic conditions are in `runs/probe_pickles_20261203/meta.json`.
+- Runs: CTS-4000 and BF16-4000 for `mixed`/`same_segment`/`same_log` at seed 42, plus `mixed` at seeds
+  43/44 for both precisions — 10 runs, all `TRAIN_EXIT=0`, 5,400 rows, `runs/probe_20261203/p2b_*`.
+
+### Q1 — samples from one data entry: activations are near-constant, gradients are not
+
+Spread of per-sample amax within a batch, pooled over 60 samples, in binades (`log2 max/min`):
+
+| layer | q_proj | o_proj | down_proj |
+|---|---:|---:|---:|
+| 0 | 0.12 | **0.00** | 0.32 |
+| 7 | 0.03 | 0.29 | 0.01 |
+| 14 | 0.28 | 0.01 | 0.01 |
+| 21 | 0.03 | 0.46 | **0.94** |
+| 27 | 0.11 | 0.44 | 0.59 |
+
+Gradients over the same samples: **1.90–5.09 binades** per cell (per-batch median 1.41–3.74).
+
+The activation tightness is not "small spread around a mean", it is **discreteness**: 7 of the 15 cells
+take only 1-4 distinct values in 60 samples. `layer 0 o_proj` is 1.75 in all 60; `layer 0 q_proj` is
+3.828125 in 57 and 4.15625 in 3; `layer 14 o_proj` is 152 in 48. The per-tensor amax is pinned by a few
+fixed extreme elements, so the sample set rarely moves it. Gradients are continuous (45-57 distinct
+values per 60), because each window contributes a different amount of supervised signal.
+
+Within-batch `R` for activations: layers 0/7/14 never exceed **1.25** (0 of 180 sample-cells above 1.3);
+layer 21 reaches 1.92 (8.3 % above 1.3), layer 27 1.42 (4.4 %). For gradients: 81 % of samples are above
+R=1.3, 55 % above 2, 20 % above 4 — inside a single segment.
+
+Cost, pairing `shared` against `sample` per sample: activations +0.00 to +0.10 pp (worst cell
+`layer 14 q_proj`, +0.10 mean / +0.40 worst single sample), and **negative for every gradient cell**
+(−0.34 to −1.03 pp mean), with 2-25 % of gradient samples worse (worst single +2.47 pp, a near-zero
+gradient).
+
+### Q2 — across segments, logs and scenes
+
+Same table, `mixed` (12 logs) and `same_log` (12 segments, one log), for contrast:
+
+- Activations: `mixed` 0.00–2.13 binades (worst `layer 21 down_proj`), `same_log` 0.00–1.90. Median
+  batch spread 0.24 binade, p90 1.11 — so scene mixing doubles the median but most batches stay tight.
+- Gradients: `mixed` 5.63–10.72 binades, `same_log` 5.71–12.97. Median batch spread 7.44 binades, and
+  the range is set by the near-zero-gradient samples (amax down to ~1e-7) that appear once the pool is
+  wider than one segment.
+- Cross-rank (the unit that actually shares a scale under `HIF8_CTS_SYNC=0`): 8-rank max/min amax is
+  **0.20 binade median for activations** (p90 0.36, p99 0.98) and **1.00 binade for gradients**
+  (p90 1.64, p99 2.22) on CTS; DTS at i200 is the same (0.20 / 1.07). Rank-to-rank spread is smaller
+  than batch-to-batch spread.
+
+### Q3 — does one shared scale inflate the error of low-amax samples?
+
+Mean `e_output` (%), 5 layers × 3 modules × 5 steps × 12 samples:
+
+| weights | batch | role | shared | per-sample | per-token |
+|---|---|---|---:|---:|---:|
+| BF16-4000 s42 | mixed | x | 2.310 | 2.262 | **1.898** |
+| BF16-4000 s42 | mixed | g | **3.676** | 4.207 | 4.821 |
+| CTS-4000 s42 | mixed | x | 2.297 | 2.264 | 1.875 |
+| CTS-4000 s42 | mixed | g | **3.687** | 4.242 | 4.845 |
+| CTS-4000 s42 | same-segment | x | 2.285 | 2.267 | 1.886 |
+| CTS-4000 s42 | same-segment | g | **3.756** | 4.430 | 4.857 |
+| CTS-4000 s42 | same-log | x | 2.295 | 2.265 | 1.873 |
+| CTS-4000 s42 | same-log | g | **3.676** | 4.226 | 4.835 |
+| CTS-4000 s43 | mixed | x / g | 2.386 / 3.742 | 2.345 / 4.117 | 1.912 / 4.827 |
+| CTS-4000 s44 | mixed | x / g | 2.358 / 3.641 | 2.313 / 4.297 | 1.940 / 4.815 |
+
+- **Activations:** sharing costs ~0.05 pp against per-sample and ~0.4 pp against per-token. The penalty
+  grows with `log2 R` as H1 predicted (+0.02 pp at R≤1.5 → +0.25 pp at 2<R≤4, `corr=0.5-0.7`), but the
+  absolute size is negligible.
+- **Gradients:** sharing is **better** than per-sample by 0.3-1.4 pp across the range up to R≈256
+  (0.5 pp on the five-layer mean); per-token is worst. Direction is monotone in the scale (shared > sample > token in error,
+  i.e. smaller code values are more accurate at `dst_max=224`), which is consistent with the format
+  taper that also motivates `dst_max=15` forward. Only the extreme tail reverses: for R>256
+  (49/900 samples, 5 %), shared costs +0.71 pp, and those samples have amax ~1e-6, two orders below
+  the batch.
+- CTS-4000 and BF16-4000 weights give the same errors to within 0.02 pp, so this is a property of the
+  recipe, not of the trained weights.
+
+**Correction to the 12-03 interim report.** The table quoted earlier as "mean over five layers"
+(1.658 / 1.606 / 1.430 for x) is **layer 27 only**. The five-layer means are 2.297 / 2.264 / 1.875
+for CTS-4000 x, and 3.687 / 4.242 / 4.845 for g.
+
+### What these numbers do and do not support
+
+- They support that the three BF16 mb12 arms ran the intended recipe (4 checkpoints each, 4,000 steps,
+  `samples=768000`, `holdout=0`, one quantisation-free arm per seed) and that the 11-28 BF16 numbers
+  were produced with a log holdout, which is why they do not compare to the 12-02 CTS grid.
+- They support, at matched data, that **the shared scale is not what separates CTS from BF16**: the
+  measured activation penalty is 0.05 pp and the gradient penalty is negative, against a 0.1 nat loss
+  difference at seed 43 and none at 42/44.
+- They support the mechanism claims for the probe itself: activation amax is pinned by a few discrete
+  extremes (7 of 15 cells take ≤4 distinct values in 60 samples), gradient amax is per-window
+  (45-57 distinct values, 5-7 binades even within one segment), and the shared-scale cost is small
+  until the near-zero-gradient tail.
+- They do **not** support "shared scale causes a CTS accuracy gap": magnitude is 0.1 pp in output
+  space, the sign is wrong for gradients, and the matched loss difference at seed 42/44 is zero.
+- They do **not** support that the R>256 samples are harmless for the update: relative error is +0.7 pp
+  on them, and `dW` / fixed-weight loss in nats were not measured.
+- They do **not** generalise Q1 beyond one segment: `same_segment` is one entry, 60 sample-cells, one
+  rank, 5 steps, and the winner positions (`layer 21 down_proj`, `layer 27 down_proj`) move between the
+  CTS and BF16 checkpoints by ±0.5 binade.
+- They do not carry any accuracy claim: pretrain loss only.
+
+### Open
+
+- **Seed 43 is the only nonzero matched delta** (+0.097 nats). Decide whether it is BF16 seed variance
+  (that arm is 0.10 below its siblings) or a real CTS effect, e.g. rerun BF16 s43 with a different
+  `ORDER_SEED`, or add the per-token arm at s43.
+- **Q1 generalisation**: rerun `same_segment` on 4-6 segments from different logs (highway,
+  intersection, night); ~3-5 min per segment on one card plus a pickle build.
+- **Sample identity**: `sample_meta` (`data_qwen_vla.py:1477-1490`, `dataset_idx, pair_idx,
+  source_scene_idx, segment_id, log, cur_idx, pre_idx`) and the collator JSONL
+  (`VLA_SAMPLE_LOG`, `1614-1637`) exist but were **not enabled** on these runs, so the `mixed` batches
+  have no per-sample IDs. A 5-step replay with `VLA_SAMPLE_LOG` set gives them; the sampler is
+  deterministic (`DATA_SEED=42`, `ORDER_SEED=42`).
+- **The remaining link to loss**: fixed-weight `L_bf16` vs `L_shared` vs `L_token` in nats, and
+  `||dW−dW_bf16||/||dW_bf16||`, on the same batches. Without those, P2 stops at output-space error.
+
+### Operational notes
+
+- a54 main chain (23:30-02:54): P1 CTS 200 steps 23:30-23:41 (28,800 rows); P1-DTS failed
+  (`HcclAllreduce error code 11`, 84 rows) and was retried later as `p1b_dts`
+  (02:55-03:07, 28,800 rows, exit 0); `p2_cts42_mixed` failed on `HcclBroadcast error code 15`
+  (0 rows) and was retried by the 02:40 recover chain; `same_segment`/`same_log` completed on the
+  first attempt. Both failures are the known transient HCCL start-up class; the retries used a fresh
+  HCCL range and succeeded.
+- a54 then trained BF16 s42 (23:47-02:36, `checkpoint-4000`) and immediately probed it
+  (`mixed`/`same_segment`/`same_log`, 02:36-02:54).
+- a51 BF16 s43 and a52 BF16 s44 armed 01:30 and finished 06:28 / 06:29 (`TRAIN_EXIT=0`,
+  `samples=768000`, `checkpoint-4000`); their `mixed` probes ran 06:29-06:33 after the checkpoints
+  landed. a53 stayed spare.
+- No `NEEDS_ATTENTION` marker, no retry of a training arm, all NPUs released, HBM back to ~4.8 GB.
+- Probes on a54 serialise one card each (~90 s per 5-step run including checkpoint load); the probes
+  write `scale.csv` incrementally, so a killed run leaves a partial file with a header.
+
+Sources: `runs/bf16mb12_20261203/pt_bf16_mb12_2va_20261203_s{42,43,44}_o{42,43,44}/train.log`
+(`[DataSampling] holdout_validation=False`, `samples=768000`) and `checkpoint-4000`;
+`runs/pt_bf16_holdout_20261128_s{42,43,44}/train.log` (`holdout_validation=True`) for the 11-28
+comparison; `runs/probe_20261203/p2b_*/scale.csv` (5,400 rows each) and `summary_p2b_all.csv`;
+`runs/probe_20261203/rank_spread_{cts42,dts42}.csv`; `runs/probe_pickles_20261203/meta.json`;
+`models/quant/shared_scale_probe.py`; `tools/zyc/arm_a54_probe_20261203.sh`,
+`tools/zyc/arm_recover_20261203.sh`, `tools/zyc/arm_optional_43_44.sh`,
+`tools/zyc/arm_bf16_mb12_20261203.sh`, `tools/zyc/make_probe_pickles.py`,
+`tools/zyc/analyze_shared_scale.py`; `ops_probe_20261203/{a54.log,recover.log,optional.log}` and
+`ops_bf16mb12_20261203/{a51,a52}.log` for exit codes and windows.
