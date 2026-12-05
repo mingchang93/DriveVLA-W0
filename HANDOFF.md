@@ -3317,3 +3317,152 @@ comparison; `runs/probe_20261203/p2b_*/scale.csv` (5,400 rows each) and `summary
 `tools/zyc/arm_bf16_mb12_20261203.sh`, `tools/zyc/make_probe_pickles.py`,
 `tools/zyc/analyze_shared_scale.py`; `ops_probe_20261203/{a54.log,recover.log,optional.log}` and
 `ops_bf16mb12_20261203/{a51,a52}.log` for exit codes and windows.
+
+## 2026-12-04/05 — nine-arm 8k nuPlan pretrain: six resumes and the first CTS holdout-ON trio (PASS)
+
+All nine jobs completed on **a51/a52/a53 only** (a54 was reserved by another tenant and never
+touched). The queue armed at 2026-12-04 22:30 CST and finished at **2026-12-05 13:40:56 CST**.
+Pretrain only: no SFT, no navtest, no PDMS. Every arm ended `TRAIN_EXIT=0`, `samples=768000`,
+`checkpoint-8000` on disk with full DeepSpeed optimizer state, and two final `model-*.safetensors`
+shards.
+
+### Recipe
+
+- Six resume arms continue the 12-02/12-03 `disjoint_2va` mb 12 x 8 = gbs 96 arms from their
+  `checkpoint-4000` to 8,000 steps on the **original 8k cosine** (peak 5e-5, warmup 400, min_lr
+  1e-6). `data_seed=42`, model seed = order seed = 42/43/44, 768,000-pair budget.
+- Three new holdout arms: same pretrain recipe with `nuplan_holdout_validation=1`,
+  `log_fraction=0.05`, `validation_seed=20261127`, 4,096 validation pairs evaluated every 500
+  steps, `EVAL_BS=1`; everything else identical to the 11-28 BF16 holdout recipe except
+  `HIF8=cts`. These run the full 8,000 steps, like the 11-28 BF16 holdout arms they are compared
+  against.
+- All arms: HiF8 CTS-196 (`ignore=['lm_head']`, 196 quantised Linears) or BF16 baseline, mb 12 x
+  8, ZeRO-1, `deterministic=True`, `remove_dropout=True`, save every 1,000 steps, keep 5.
+- Resume inheritance was audited per arm before launch: `pre_resume_audit.txt` and
+  `args_compare.txt` in the ops dir, `POST_RESUME_ARG_COMPARISON=PASS critical_mismatches=[]`.
+
+### Execution matrix
+
+This table covers only the new 2026-12-04/05 batch. Paths use these roots:
+
+- `RUNS=/mnt/sfs_turbo/lmc/runs`
+- `OPS=/mnt/sfs_turbo/lmc/ops_nuplan_pretrain_8k_20261204`
+- Container/repo: `zyc-w0` at `/mnt/sfs_turbo/lmc/DriveVLA-W0`
+
+| Arm | Seed | Run dir and `train.log` | Node | Window (CST) | Outcome |
+|---|---:|---|---|---|---|
+| CTS-196 resume 4k→8k | 42 | `RUNS/cts_mb12_20261202/pt_cts196_mb12_ds42_s42_o42/train.log` | a53 | 12-04 22:42:23 → 12-05 01:29:23 | `TRAIN_EXIT=0`, checkpoint-8000, 2 shards |
+| CTS-196 resume 4k→8k | 43 | `RUNS/cts_mb12_20261202/pt_cts196_mb12_ds42_s43_o43/train.log` | a51 | 12-04 22:42:31 → 12-05 01:35:10 | `TRAIN_EXIT=0`, checkpoint-8000, 2 shards |
+| CTS-196 resume 4k→8k | 44 | `RUNS/cts_mb12_20261202/pt_cts196_mb12_ds42_s44_o44/train.log` | a51 | 12-05 08:19:37 → 11:10:21 | `TRAIN_EXIT=0`, checkpoint-8000, 2 shards |
+| BF16 resume 4k→8k | 42 | `RUNS/bf16mb12_20261203/pt_bf16_mb12_2va_20261203_s42_o42/train.log` | a53 | 12-05 01:31:51 → 04:17:40 | `TRAIN_EXIT=0`, checkpoint-8000, 2 shards |
+| BF16 resume 4k→8k | 43 | `RUNS/bf16mb12_20261203/pt_bf16_mb12_2va_20261203_s43_o43/train.log` | a53 | 12-05 10:53:54 → 13:40:49 | `TRAIN_EXIT=0`, checkpoint-8000, 2 shards |
+| BF16 resume 4k→8k | 44 | `RUNS/bf16mb12_20261203/pt_bf16_mb12_2va_20261203_s44_o44/train.log` | a52 | 12-05 05:10:35 → 07:58:50 | `TRAIN_EXIT=0`, checkpoint-8000, 2 shards |
+| CTS-196 holdout ON, fresh 8k | 42 | `RUNS/cts_mb12_holdout_20261204/pt_cts196_mb12_holdout_ds42_s42_o42/train.log` | a53 | 12-05 04:19:28 → 10:51:25 | `TRAIN_EXIT=0`, checkpoint-8000, 2 shards |
+| CTS-196 holdout ON, fresh 8k | 43 | `RUNS/cts_mb12_holdout_20261204/pt_cts196_mb12_holdout_ds42_s43_o43/train.log` | a51 | 12-05 01:36:59 → 08:16:55 | `TRAIN_EXIT=0`, checkpoint-8000, 2 shards |
+| CTS-196 holdout ON, fresh 8k | 44 | `RUNS/cts_mb12_holdout_20261204/pt_cts196_mb12_holdout_ds42_s44_o44/train.log` | a52 | 12-04 22:40:55 → 12-05 05:07:44 | `TRAIN_EXIT=0`, checkpoint-8000, 2 shards |
+
+Operational logs: `OPS/{a51,a52,a53}.log` (queue), `OPS/{a51,a52,a53}.tmux.log` (pane),
+`OPS/*.run.out` (per-arm trainer output), `OPS/*.pre_resume_audit.txt` and `OPS/*.args_compare.txt`
+(resume inheritance), `OPS/{a51,a52,a53}.recipe_manifest.md`,
+`OPS/{a51,a53}_QUEUE_COMPLETE`, `OPS/MONITOR_NOTE_a52_defmarker_removed.txt`.
+
+Resume mechanics had been pre-verified on 12-04 on a53: two independent resumes from
+`checkpoint-4000` of CTS s43/o43 produced bit-identical step-4001 `loss 1.4724`,
+`grad_norm 2.2366676330566406`, `lr 2.7523193964072147e-05`, i.e. the same batch, RNG state and
+optimizer state.
+
+### Results
+
+Endpoint is EMA 0.99 with `E_1 = L_1`. For resumed arms the 4k value comes from the rotated
+`train.log.attempt-*` that ends at step 4000, and the 8k value from the 4,001–8,000 log; for
+fresh holdout arms both come from the single 0–8,000 log.
+
+**Holdout OFF, matched (seed = order):**
+
+| Arm | 4k EMA | 8k EMA |
+|---|---:|---:|
+| CTS-42 | 1.5012 | 1.4069 |
+| CTS-43 | 1.5077 | 1.4083 |
+| CTS-44 | 1.5078 | 1.3788 |
+| BF16-42 | 1.5014 | 1.4156 |
+| BF16-43 | 1.4103 | 1.2601 |
+| BF16-44 | 1.5139 | 1.4172 |
+
+CTS − BF16: **−0.0002 / +0.0974 / −0.0061** at 4k, and **−0.0087 / +0.1482 / −0.0384** at 8k.
+
+**Holdout ON (CTS new vs BF16 11-28), training EMA and 4,096-pair eval:**
+
+| Seed | CTS 4k | BF16 4k | CTS 8k | BF16 8k | CTS eval@4k | BF16 eval@4k | CTS eval@8k | BF16 eval@8k |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 42 | 1.4888 | 1.3984 | 1.3557 | 1.2545 | 1.3158 | 1.2505 | 1.2266 | 1.1824 |
+| 43 | 1.4127 | 1.4016 | 1.2745 | 1.2639 | 1.2695 | 1.2613 | 1.1740 | 1.1660 |
+| 44 | 1.5131 | 1.4235 | 1.4042 | 1.2725 | 1.3346 | 1.2652 | 1.2483 | 1.1733 |
+
+CTS − BF16 at 8k: training **+0.101 / +0.011 / +0.132**; eval **+0.044 / +0.008 / +0.075**.
+
+### Operational notes
+
+- **False start at 22:35.** The first launch of CTS s42 (a53) and CTS s43 (a51) was killed at
+  22:38-22:39 by the queue's NPU-holder reclaim (`Signal 15`, `exitcode -15` on every rank,
+  `ERR99999`, `TRAIN_EXIT=1`) — a start/cleanup race, not an HCCL fault. Both were relaunched at
+  22:42 from the intact `checkpoint-4000` and completed normally. `latest=checkpoint-4000` and
+  `exit=missing` in those two log windows are this event.
+- The queue's preflight briefly reported `CTS did not quantize 196 Linears` because the log at
+  that instant was the just-truncated attempt log. It is a false positive; the arms did quantise
+  196 Linears.
+- a52 wrote `a52 BF16 s44 DEFERRED` after BF16 s44 had already completed, and the queue script
+  then hit a bash syntax error at lines 511/513 (`4: command not found`, `syntax error near ;;`).
+  Benign: the arm was complete (`TRAIN_EXIT=0`, checkpoint-8000, 2 shards), a51 saw "no a52 defer
+  marker" and did not duplicate it, and the marker was removed
+  (`OPS/MONITOR_NOTE_a52_defmarker_removed.txt`).
+- No `NEEDS_ATTENTION` marker survived. a51 (11:10:28) and a53 (13:40:56) wrote
+  `QUEUE_COMPLETE`; a52 wrote its `DEFERRED` marker at 07:58:58 and then exited on the same
+  line-511/513 syntax error, after its last arm had already completed. HBM peak ~67.3 GB per busy
+  node, idle baseline 4.8 GB.
+- Resume inheritance held: `POST_RESUME_ARG_COMPARISON=PASS`, `critical_mismatches=[]`, only
+  `deepspeed_plugin` / `distributed_state` / `hf_deepspeed_config` object identities differ.
+
+### What these numbers do and do not support
+
+- **Supported:** all six resumes continued the same arm (same pair set and order, same schedule,
+  same optimizer state) and every arm reached 8,000 steps with `samples=768000` and a complete
+  checkpoint; the three holdout arms ran the 11-28 recipe with `HIF8=cts` and produced the first
+  16-point validation curves for CTS.
+- **Supported:** the holdout-OFF seed-43 gap **widened** from +0.097 at 4k to +0.148 at 8k
+  (CTS 1.4083 vs BF16 1.2601); it did not saturate. The other two seeds stayed within ±0.04.
+- **Supported:** the s43 anomaly is **generation-specific**. In the holdout generation CTS s43 is
+  the *low* arm (1.4127 at 4k, 1.2745 at 8k) and matches BF16 s43 (+0.011), while s42 and s44
+  show +0.10 / +0.13.
+- **Supported:** in the holdout generation the BF16 arms converge tightly (8k 1.2545 / 1.2639 /
+  1.2725, spread 0.018) while CTS spans 1.2745–1.4042 (0.130). On the 4,096-pair eval the CTS
+  deficit is smaller and monotone in seed (+0.044 / +0.008 / +0.075).
+- **Not supported:** any claim that CTS is uniformly worse or uniformly equal. Across the six
+  matched pairs at 8k the deltas are −0.009 / +0.148 / −0.038 / +0.101 / +0.011 / +0.132
+  (mean +0.058, median +0.056); n = 3 per generation, and one cell dominates each sign.
+- **Not comparable:** the eval losses are on the held-out 4,096 pairs and are systematically
+  below the training EMA (the two estimate different window distributions), so an "alignment"
+  claim on eval and one on train are separate claims.
+- **Still unmeasured:** `dW`, per-sample loss contribution, and any downstream navtest/PDMS; this
+  batch is pretrain loss only.
+
+### Open
+
+- The holdout-OFF s43 divergence grew with training, while the holdout-ON s43 did not diverge.
+  That kills "seed 43 is intrinsically slow under CTS" as an explanation and points at a
+  pool/order interaction. The next discriminator is the same cell on a different ORDER_SEED.
+- CTS holdout s42/s44 sit +0.10/+0.13 above BF16 at 8k on training loss. Whether that survives at
+  the eval level is a 4k-pair question already answered partially (+0.044/+0.075); a full
+  navtest is needed for anything stronger.
+- The BF16 holdout 11-28 arms were reused; their `pair_order_seed` is not printed in their logs
+  and no launcher is on record. The recipe manifest for the new CTS arms pins the split, but the
+  BF16 side's order seed remains unverified.
+
+### Sources
+
+`RUNS/cts_mb12_20261202/pt_cts196_mb12_ds42_s{42,43,44}_o{42,43,44}/`,
+`RUNS/bf16mb12_20261203/pt_bf16_mb12_2va_20261203_s{42,43,44}_o{42,43,44}/`,
+`RUNS/cts_mb12_holdout_20261204/pt_cts196_mb12_holdout_ds42_s{42,43,44}_o{42,43,44}/`,
+`RUNS/pt_bf16_holdout_20261128_s{42,43,44}/` (BF16 holdout reference, reused);
+`tools/zyc/queue_nuplan_pretrain_8k_20261204.sh`, `OPS/{a51,a52,a53}.log`,
+`OPS/{a51,a52,a53}.recipe_manifest.md`, `OPS/*.pre_resume_audit.txt`,
+`OPS/*.args_compare.txt`, `OPS/*.run.out`.
