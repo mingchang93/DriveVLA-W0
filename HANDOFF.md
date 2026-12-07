@@ -3689,3 +3689,39 @@ Operational logs:
 
 The final artifact audit used each run's `train.log`, `checkpoint-4000/trainer_state.json`,
 `checkpoint-4000/global_step4000`, rank RNG state, root model shards, and CTS `probe.csv`.
+
+## 2026-12-08 — scene-grouped MB12 order and 3-layer probe run
+
+**Setup.** The first 384,000 windows of the fixed 768,000-window disjoint-2VA pool are
+reordered without changing their multiset or the disjoint-pair guarantee. Complete 12-window
+scene blocks stay pure; scene tails are packed deterministically into at most two scenes per
+block. The remaining 384,000-window order is unchanged.
+
+**Offline validation on the real prefix (data_seed=42, order_seed=43).**
+
+- Blocks: 32,000; pure one-scene fraction **70.2844%**.
+- Scenes per 12-window block: median **1**, mean **1.297**, p90 **2**, hard max **2**.
+- Scenes per 96-window global step: median **9**, mean **9.301**, p90 **11**, max **11**.
+- `sorted(grouped_prefix) == sorted(reference_prefix)`, both order and set hashes reproduce,
+  and the final pool still has zero repeated VA pairs.
+
+**Smoke.** Five steps on eight NPUs completed with `TRAIN_EXIT=0`. Eight per-rank probe files
+each contain **63 quantisation points** (layers 0/14/27 × seven Linears × roles x/g/w);
+`layer.csv` contains **196 labels for each of x/g/w**; and `samples.jsonl` is non-empty.
+
+**Tmux queue armed for 2026-12-08 00:30 CST, only a51/a52.**
+
+| Node | Queue |
+|---|---|
+| a51 | CTS s43 4k, then CTS s47 4k |
+| a52 | BF16 s43 4k, then CTS s50 4k, then CTS s42 2k control |
+
+All arms use `STEPS=8000`, early-stop at 4k/2k, `data_seed=42`, pinned 768k windows,
+`bs=12`, `ga=1`, and node-local tmux. The CTS probes use
+`HIF8_PROBE_LABELS='layers\.(0|14|27)\.'` with 21 modules per role and every-rank CSV output.
+
+**Operations.** Reclaimed 21 obsolete `checkpoint-1000/2000/3000` directories from completed
+runs with intact `checkpoint-4000` and `TRAIN_EXIT=0`; this raised free SFS capacity from
+450 GB to 1.5 TB. The manifests are under `OPS/grouped_20261208/`. Node-local 30-minute
+monitor and PID-only guard sessions are launched at the reservation boundary. Code commit:
+`a0e0ec2 feat(zyc): scene-grouped mb12 order and 3-layer probes`.
