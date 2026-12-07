@@ -125,6 +125,12 @@ echo "  卡 $NPROC · mb $BS · ga $GA · 全局 batch $((BS*NPROC*GA)) · $STEP
 echo "  随机种子: SEED=$SEED（确定性已开：同 seed 跨机器逐位一致，所以换 seed 是拿到方差样本的唯一办法）" | tee -a "$OUT/train.log"
 echo "  验证集: holdout=$NUPLAN_HOLDOUT_VALIDATION · log_fraction=$NUPLAN_VALIDATION_LOG_FRACTION · validation_seed=$NUPLAN_VALIDATION_SEED · pairs=$NUPLAN_VALIDATION_PAIRS · eval=$EVAL_STRATEGY/$EVAL_STEPS" | tee -a "$OUT/train.log"
 DATA_ARGS=()
+UNUSED_ARGS=()
+if [ -n "${VLA_SAMPLE_LOG:-}" ]; then
+  # Trainer otherwise strips the non-model sample_meta sidecar before the
+  # collator sees it.
+  UNUSED_ARGS+=(--remove_unused_columns False)
+fi
 PAIR_SAMPLING=${PAIR_SAMPLING:-0}
 if [ "$PAIR_SAMPLING" = "1" ]; then
   DATA_SEED=${DATA_SEED:-42}
@@ -157,6 +163,7 @@ torchrun --nproc_per_node="$NPROC" --master_port=${PORT:-23493} utils/train_qwen
   --data_path "$DATA" \
   --data_root "$CAM" \
   "${DATA_ARGS[@]}" \
+  "${UNUSED_ARGS[@]}" \
   --action_tokenizer_path configs/fast \
   --actions_format fast --action_dim 3 \
   --cur_frame_idx 3 --future_nums 8 --use_previous_actions True \

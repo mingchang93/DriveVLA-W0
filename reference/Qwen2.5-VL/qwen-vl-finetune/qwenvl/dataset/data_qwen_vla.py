@@ -12,6 +12,7 @@ import math
 import itertools
 import ast
 import hashlib
+import heapq
 from dataclasses import dataclass, field
 from typing import Dict, Optional, Sequence, List, Tuple
 from io import BytesIO
@@ -47,7 +48,16 @@ DEFAULT_VIDEO_TOKEN = "<video>"
 local_rank = None
 
 def rank0_print(*args):
-    if local_rank == 0:
+    rank = local_rank
+    if rank is None:
+        try:
+            if torch.distributed.is_available() and torch.distributed.is_initialized():
+                rank = torch.distributed.get_rank()
+            else:
+                rank = 0
+        except Exception:
+            rank = 0
+    if rank == 0:
         print(*args)
 
 def read_jsonl(path):
@@ -977,6 +987,12 @@ class LazySupervisedNuplan2VAROSSDataset(Dataset):
                 else np.asarray(pair_subset)
             )
             self.pair_indices = pair_subset_np[pair_order.cpu().numpy()]
+            if (
+                self.dataset_role == "train"
+                and os.environ.get("PAIR_ORDER_MODE", "random").strip().lower()
+                == "grouped"
+            ):
+                self.pair_indices = self._scene_grouped_pair_order(self.pair_indices)
             self.pair_set_sha256 = hashlib.sha256(
                 np.sort(self.pair_indices).tobytes()
             ).hexdigest()
@@ -1042,6 +1058,328 @@ class LazySupervisedNuplan2VAROSSDataset(Dataset):
 
     def __len__(self):
         return self.num_pair_samples if self.pair_sampling else len(self.data)
+
+    def _scene_grouped_pair_order(self, pair_indices):
+        """Reorder the training prefix into scene-local 12-window blocks.
+
+        The first ``PAIR_ORDER_GROUP_PREFIX`` windows keep exactly the same
+        multiset as the random-order reference. Each scene first contributes
+        all of its complete blocks. The remaining tails are then packed in
+        deterministic two-scene blocks, borrowing earlier complete blocks only
+        when an otherwise impossible three-tail remainder would be left.
+        """
+        prefix = int(os.environ.get("PAIR_ORDER_GROUP_PREFIX", "384000"))
+        block = int(os.environ.get("PAIR_ORDER_BLOCK", "12"))
+        if prefix <= 0 or prefix > pair_indices.size:
+            raise ValueError(
+                "PAIR_ORDER_GROUP_PREFIX must be in [1, %d], got %d"
+                % (pair_indices.size, prefix)
+            )
+        if block <= 0 or prefix % block:
+            raise ValueError(
+                "PAIR_ORDER_GROUP_PREFIX=%d must be divisible by "
+                "PAIR_ORDER_BLOCK=%d" % (prefix, block)
+            )
+
+        prefix_indices = np.asarray(pair_indices[:prefix], dtype=np.int64)
+        scene_idx = np.searchsorted(
+            self.pair_offsets, prefix_indices, side="right"
+        ).astype(np.int64)
+        scene_windows = {}
+        for scene, pair_idx in zip(scene_idx.tolist(), prefix_indices.tolist()):
+            scene_windows.setdefault(int(scene), []).append(int(pair_idx))
+
+        scenes = sorted(scene_windows)
+        scene_rank = {}
+        generator = torch.Generator().manual_seed(
+            int(self.pair_order_seed) + 0x5C3E
+        )
+        shuffled = torch.randperm(len(scenes), generator=generator).tolist()
+        for rank, pos in enumerate(shuffled):
+            scene_rank[scenes[pos]] = rank
+
+        # Initial split: floor(count / block) complete blocks plus one tail.
+        complete_count = {}
+        tail_count = {}
+        for scene, windows in scene_windows.items():
+            complete_count[scene] = len(windows) // block
+            tail_count[scene] = len(windows) % block
+
+        # Greedily pack tails with two scene ids per block. If only small
+        # tails remain, turn one preceding complete block back into tail mass.
+        # That repair cannot increase the scene count of any output block.
+        tail_by_count = {count: [] for count in range(1, block)}
+        for scene in sorted(tail_count, key=scene_rank.get):
+            count = tail_count[scene]
+            if count:
+                tail_by_count[count].append(scene)
+
+        # First take every exact complement. These blocks stop two tails from
+        # being split into small residues, which is the dominant source of
+        # otherwise necessary complete-block repairs.
+        pack_ops = []
+        queue_heads = {count: 0 for count in tail_by_count}
+        for count in range(1, block // 2 + 1):
+            complement = block - count
+            if count < complement:
+                n_pairs = min(
+                    len(tail_by_count[count]),
+                    len(tail_by_count[complement]),
+                )
+                for _ in range(n_pairs):
+                    scene_a = tail_by_count[count][queue_heads[count]]
+                    scene_b = tail_by_count[complement][queue_heads[complement]]
+                    queue_heads[count] += 1
+                    queue_heads[complement] += 1
+                    pack_ops.append((scene_a, count, scene_b, complement))
+            else:
+                n_pairs = len(tail_by_count[count]) // 2
+                for _ in range(n_pairs):
+                    scene_a = tail_by_count[count][queue_heads[count]]
+                    queue_heads[count] += 1
+                    scene_b = tail_by_count[count][queue_heads[count]]
+                    queue_heads[count] += 1
+                    pack_ops.append((scene_a, count, scene_b, count))
+
+        heap = []
+        for count, scenes_by_size in tail_by_count.items():
+            for scene in scenes_by_size[queue_heads[count]:]:
+                heap.append((-count, scene_rank[scene], scene))
+        heapq.heapify(heap)
+        repairs = 0
+        while heap:
+            neg_a, _rank_a, scene_a = heapq.heappop(heap)
+            count_a = -neg_a
+            if not heap:
+                while count_a >= block:
+                    pack_ops.append((scene_a, block, scene_a, 0))
+                    count_a -= block
+                if count_a:
+                    raise RuntimeError(
+                        "grouped-order left one unpackable scene tail"
+                    )
+                break
+            neg_b, _rank_b, scene_b = heapq.heappop(heap)
+            count_b = -neg_b
+            if count_a + count_b < block:
+                donor = next(
+                    (
+                        scene
+                        for scene in (scene_a, scene_b)
+                        if complete_count[scene] > 0
+                    ),
+                    None,
+                )
+                if donor is None:
+                    donor = next(
+                        (
+                            item[2]
+                            for item in sorted(heap)
+                            if complete_count[item[2]] > 0
+                        ),
+                        None,
+                    )
+                if donor is None:
+                    raise RuntimeError(
+                        "grouped-order could not repair a small-tail remainder"
+                    )
+                complete_count[donor] -= 1
+                repairs += 1
+                if donor == scene_a:
+                    count_a += block
+                elif donor == scene_b:
+                    count_b += block
+                else:
+                    donor_pos = next(
+                        pos
+                        for pos, item in enumerate(heap)
+                        if item[2] == donor
+                    )
+                    neg_donor, rank_donor, scene_donor = heap[donor_pos]
+                    heap[donor_pos] = (
+                        neg_donor - block,
+                        rank_donor,
+                        scene_donor,
+                    )
+                    heapq.heapify(heap)
+                heapq.heappush(
+                    heap, (-count_a, scene_rank[scene_a], scene_a)
+                )
+                heapq.heappush(
+                    heap, (-count_b, scene_rank[scene_b], scene_b)
+                )
+                continue
+
+            take_a = max(1, block - count_b)
+            take_b = block - take_a
+            if take_a > count_a or take_b > count_b:
+                raise RuntimeError("internal grouped-order packing error")
+            pack_ops.append((scene_a, take_a, scene_b, take_b))
+            count_a -= take_a
+            count_b -= take_b
+            if count_a:
+                heapq.heappush(
+                    heap, (-count_a, scene_rank[scene_a], scene_a)
+                )
+            if count_b:
+                heapq.heappush(
+                    heap, (-count_b, scene_rank[scene_b], scene_b)
+                )
+        if not pack_ops:
+            raise RuntimeError(
+                "could not pack grouped scene tails into two-scene blocks"
+            )
+
+        final_tail_count = {scene: 0 for scene in tail_count}
+        for scene_a, take_a, scene_b, take_b in pack_ops:
+            final_tail_count[scene_a] += take_a
+            final_tail_count[scene_b] += take_b
+        rank0_print(
+            "[GroupedOrderPack] tail_blocks=%d repairs=%d"
+            % (len(pack_ops), repairs)
+        )
+
+        # Build complete blocks in scene-major order and two-scene blocks in
+        # the order chosen by the greedy packer.
+        complete_blocks = []
+        ordered_scenes = sorted(scenes, key=scene_rank.get)
+        for scene in ordered_scenes:
+            windows = scene_windows[scene]
+            keep_tail = final_tail_count[scene]
+            complete_windows = len(windows) - keep_tail
+            if complete_windows % block:
+                raise RuntimeError("grouped-order complete/tail split drifted")
+            for offset in range(0, complete_windows, block):
+                complete_blocks.append(windows[offset:offset + block])
+
+        mixed_blocks = []
+        tail_windows = {
+            scene: list(scene_windows[scene][-count:]) if count else []
+            for scene, count in final_tail_count.items()
+        }
+        packed_tail = {scene: 0 for scene in final_tail_count}
+        for scene_a, take_a, scene_b, take_b in pack_ops:
+            windows_a = tail_windows[scene_a]
+            windows_b = tail_windows[scene_b]
+            mixed_blocks.append(
+                windows_a[:take_a] + windows_b[:take_b]
+            )
+            tail_windows[scene_a] = windows_a[take_a:]
+            tail_windows[scene_b] = windows_b[take_b:]
+            packed_tail[scene_a] += take_a
+            packed_tail[scene_b] += take_b
+        if packed_tail != final_tail_count:
+            differences = [
+                (scene, final_tail_count[scene], packed_tail[scene])
+                for scene in final_tail_count
+                if final_tail_count[scene] != packed_tail[scene]
+            ]
+            raise RuntimeError(
+                "grouped-order pack coverage mismatch: "
+                f"count={len(differences)} first={differences[:10]}"
+            )
+        if any(tail_windows.values()):
+            left_counts = [len(v) for v in tail_windows.values() if v]
+            raise RuntimeError(
+                "grouped-order tail packing left unused windows: "
+                f"groups={len(left_counts)} windows={sum(left_counts)} "
+                f"min={min(left_counts)} max={max(left_counts)}"
+            )
+
+        # Spread the mixed blocks through the scene-major complete sequence.
+        blocks = []
+        n_complete = len(complete_blocks)
+        n_mixed = len(mixed_blocks)
+        complete_pos = 0
+        mixed_pos = 0
+        for out_pos in range(n_complete + n_mixed):
+            next_mixed = (
+                mixed_pos < n_mixed
+                and (mixed_pos + 1) * (n_complete + n_mixed)
+                <= (out_pos + 1) * n_mixed
+            )
+            if next_mixed:
+                blocks.append(mixed_blocks[mixed_pos])
+                mixed_pos += 1
+            else:
+                blocks.append(complete_blocks[complete_pos])
+                complete_pos += 1
+
+        grouped_prefix = np.asarray(
+            [pair_idx for block_indices in blocks for pair_idx in block_indices],
+            dtype=np.int64,
+        )
+        if grouped_prefix.size != prefix:
+            raise RuntimeError("grouped-order output length changed")
+        if not np.array_equal(
+            np.sort(grouped_prefix), np.sort(prefix_indices)
+        ):
+            raise RuntimeError("grouped-order changed the selected window set")
+
+        grouped_pair_indices = np.asarray(pair_indices).copy()
+        grouped_pair_indices[:prefix] = grouped_prefix
+        grouped_scene = np.searchsorted(
+            self.pair_offsets, grouped_prefix, side="right"
+        )
+        scene_counts = np.asarray(
+            [
+                len(set(grouped_scene[start:start + block].tolist()))
+                for start in range(0, prefix, block)
+            ],
+            dtype=np.int64,
+        )
+        step_scene_counts = np.asarray(
+            [
+                len(set(grouped_scene[start:start + 8 * block].tolist()))
+                for start in range(0, prefix, 8 * block)
+            ],
+            dtype=np.int64,
+        )
+        pure_fraction = float(np.mean(scene_counts == 1))
+        if scene_counts.max() > 2:
+            raise RuntimeError(
+                "grouped-order produced a block with %d scenes"
+                % scene_counts.max()
+            )
+        self.grouped_order_stats = {
+            "prefix": prefix,
+            "block": block,
+            "scenes": int(len(scenes)),
+            "blocks": int(scene_counts.size),
+            "pure_fraction": pure_fraction,
+            "block_scene_median": float(np.median(scene_counts)),
+            "block_scene_mean": float(np.mean(scene_counts)),
+            "block_scene_p90": float(np.percentile(scene_counts, 90)),
+            "block_scene_max": int(scene_counts.max()),
+            "step_scene_median": float(np.median(step_scene_counts)),
+            "step_scene_mean": float(np.mean(step_scene_counts)),
+            "step_scene_p90": float(np.percentile(step_scene_counts, 90)),
+            "step_scene_max": int(step_scene_counts.max()),
+        }
+        rank0_print(
+            "[GroupedOrder] role=%s prefix=%d block=%d scenes=%d blocks=%d "
+            "pure=%.6f block_scenes(median=%.1f mean=%.3f p90=%.1f max=%d) "
+            "step_scenes(median=%.1f mean=%.3f p90=%.1f max=%d) "
+            "set_equal=True order_seed=%d"
+            % (
+                self.dataset_role,
+                prefix,
+                block,
+                len(scenes),
+                scene_counts.size,
+                pure_fraction,
+                self.grouped_order_stats["block_scene_median"],
+                self.grouped_order_stats["block_scene_mean"],
+                self.grouped_order_stats["block_scene_p90"],
+                self.grouped_order_stats["block_scene_max"],
+                self.grouped_order_stats["step_scene_median"],
+                self.grouped_order_stats["step_scene_mean"],
+                self.grouped_order_stats["step_scene_p90"],
+                self.grouped_order_stats["step_scene_max"],
+                self.pair_order_seed,
+            )
+        )
+        return grouped_pair_indices
 
     def _anchor_bounds(self, scene_len):
         one_sec = int(round(self.frames_per_second * 1.0))
@@ -1340,6 +1678,7 @@ class LazySupervisedNuplan2VAROSSDataset(Dataset):
 
     def _get_item(self, i) -> Dict[str, torch.Tensor]:
         one_sec = int(round(self.frames_per_second * 1.0))
+        pair_idx = -1
         if self.pair_sampling:
             pair_idx = int(self.pair_indices[i])
             scene_idx, cur_idx = self._pair_to_scene_anchor(pair_idx)
@@ -1459,6 +1798,41 @@ class LazySupervisedNuplan2VAROSSDataset(Dataset):
                     data_dict["raw_pixel_values_vae"] = raw_tensor
                     data_dict["frame_image_counts"] = torch.tensor([1, 1], dtype=torch.long)
 
+        # P0: sample identity sidecar. VLA_SAMPLE_LOG in the collator writes one
+        # JSONL line per microbatch; every field here must round-trip to the
+        # original pickle entry or to the pair-sampling index.
+        try:
+            _seg = scene.get("segment_id")
+            _src = int(self.source_scene_indices[scene_idx]) \
+                if hasattr(self, "source_scene_indices") else int(scene_idx)
+            _ids = data_dict.get("input_ids")
+            if torch.is_tensor(_ids):
+                _nvalid = int(_ids.numel())
+            elif isinstance(_ids, (list, tuple)) and _ids:
+                _first = _ids[0]
+                _nvalid = int(_first.numel()) if torch.is_tensor(_first) else len(_first)
+            else:
+                _nvalid = len(_ids)
+            _nvis = -1
+            try:
+                _img_id = self.tokenizer.convert_tokens_to_ids("<|image_pad|>")
+                _nvis = int((_ids == _img_id).sum()) if torch.is_tensor(_ids) else -1
+            except Exception:
+                pass
+            data_dict["sample_meta"] = {
+                "dataset_idx": int(i),
+                "pair_idx": int(pair_idx),
+                "source_scene_idx": _src,
+                "segment_id": str(_seg) if _seg is not None else None,
+                "log": nuplan_log_id(scene),
+                "cur_idx": int(cur_idx),
+                "pre_idx": int(pre_idx),
+                "n_valid": _nvalid,
+                "n_visual": _nvis,
+            }
+        except Exception as exc:
+            rank0_print("[SampleMeta] build failed:", repr(exc))
+
         return data_dict
 
 
@@ -1472,6 +1846,9 @@ def pad_and_cat(tensor_list):
         padded_tensors.append(padded_tensor)
     stacked_tensor = torch.cat(padded_tensors, dim=1)
     return stacked_tensor
+
+_SAMPLE_LOG_COUNTER = {"n": 0}
+
 
 @dataclass
 class DataCollatorForSupervisedVLADataset(object):
@@ -1574,7 +1951,29 @@ class DataCollatorForSupervisedVLADataset(object):
         else:
             batch["image_token_masks"] = None if len(image_token_masks) == 0 else image_token_masks
             batch["action_future_masks"] = None if len(action_future_masks) == 0 else action_future_masks
-               
+
+        # P0: one JSONL line per microbatch. Rank is explicit because the
+        # per-rank microbatch is the unit that shares one CTS scale.
+        _log_path = os.environ.get("VLA_SAMPLE_LOG", "")
+        if _log_path:
+            _metas = [inst["sample_meta"] for inst in instances
+                      if isinstance(inst, dict) and "sample_meta" in inst]
+            if _metas:
+                try:
+                    import torch.distributed as _dist
+                    _rank = (_dist.get_rank()
+                             if _dist.is_available() and _dist.is_initialized()
+                             else 0)
+                except Exception:
+                    _rank = 0
+                with open(_log_path, "a", encoding="utf-8") as _f:
+                    _f.write(json.dumps(
+                        {"rank": int(_rank),
+                         "batch_counter": int(_SAMPLE_LOG_COUNTER["n"]),
+                         "samples": _metas},
+                        ensure_ascii=False) + "\n")
+                _SAMPLE_LOG_COUNTER["n"] += 1
+
         return batch
 
 

@@ -6,6 +6,7 @@
     HIF8_PROBE_EVERY=25          同一个量化点每多少次调用记一次（默认 25）
     HIF8_PROBE_MODULES=6         最多跟踪几个量化点（按首次出现顺序，默认 6）
     HIF8_PROBE_RANK=0            只有这个 rank 写（默认 0；-1 = 所有 rank）
+    HIF8_PROBE_LABELS=regex      只让匹配 label 的量化点占用名额（默认不过滤）
 
 逐层逐步序列（HIF8_LAYER=<csv>，另一条窄表，可单独开）：
     HIF8_LAYER_FROM=2000   从第几步开始（默认 0；步号由训练侧 set_step 注入）
@@ -32,6 +33,7 @@ x/w 每步各调一次、g 每步调一次，所以 call 数就等于步数。
 
 import io
 import os
+import re
 
 import torch
 
@@ -44,6 +46,8 @@ PATH = os.environ.get("HIF8_PROBE", "")
 EVERY = int(os.environ.get("HIF8_PROBE_EVERY", "25") or 25)
 NMOD = int(os.environ.get("HIF8_PROBE_MODULES", "6") or 6)
 ONLY_RANK = int(os.environ.get("HIF8_PROBE_RANK", "0") or 0)
+_LABEL_PATTERN = os.environ.get("HIF8_PROBE_LABELS", "").strip()
+LABEL_FILTER = re.compile(_LABEL_PATTERN) if _LABEL_PATTERN else None
 ENABLED = bool(PATH)
 
 # 档位边界（arXiv:2409.16626：3-bit 尾数覆盖 7 个阶码值，2-bit 覆盖 8 个，1-bit 覆盖 16 个）
@@ -70,9 +74,15 @@ def _rank():
 
 def _out():
     if _fh["f"] is None:
-        f = io.open(PATH, "a", encoding="utf-8", newline="\n")
+        # {rank} expands per process, so HIF8_PROBE_RANK=-1 can write one file
+        # per rank instead of interleaving eight writers into one CSV.
+        try:
+            path = PATH.format(rank=_rank())
+        except Exception:
+            path = PATH
+        f = io.open(path, "a", encoding="utf-8", newline="\n")
         if f.tell() == 0:
-            f.write("call,role,label,numel,zfrac,amax,scale,p50,p99,r50,r99,"
+            f.write("rank,call,role,label,numel,zfrac,amax,scale,p50,p99,r50,r99,"
                     "bin3,bin2,bin1,uf,ovr,sat,e3,e2,e1,top1\n")
         _fh["f"] = f
     return _fh["f"]
@@ -430,6 +440,8 @@ def record(role, label, x, scale, dst_max):
         _coh.record(role, label, x, scale)
     key = "%s|%s" % (role, label)
     if key not in _cnt:
+        if LABEL_FILTER is not None and not LABEL_FILTER.search(label):
+            return
         seen = _order.setdefault(role, [])
         if len(seen) >= NMOD:
             return
@@ -489,9 +501,9 @@ def record(role, label, x, scale, dst_max):
     except Exception:
         return
 
-    _out().write("%d,%s,%s,%d,%.5f,%.6g,%.6g,%.6g,%.6g,%.4g,%.4g,"
+    _out().write("%d,%d,%s,%s,%d,%.5f,%.6g,%.6g,%.6g,%.6g,%.4g,%.4g,"
                  "%.5f,%.5f,%.5f,%.3e,%.3e,%.3e,%.5f,%.5f,%.5f,%.5f\n"
-                 % (c, role, label, n_all, zfrac, amax, s, p50, p99,
+                 % (_rank(), c, role, label, n_all, zfrac, amax, s, p50, p99,
                     amax / max(p50, 1e-30), amax / max(p99, 1e-30),
                     b3, b2, b1, uf, ovr, sat, e3, e2, e1, top1))
     _out().flush()
