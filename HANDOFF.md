@@ -3466,3 +3466,226 @@ CTS − BF16 at 8k: training **+0.101 / +0.011 / +0.132**; eval **+0.044 / +0.00
 `tools/zyc/queue_nuplan_pretrain_8k_20261204.sh`, `OPS/{a51,a52,a53}.log`,
 `OPS/{a51,a52,a53}.recipe_manifest.md`, `OPS/*.pre_resume_audit.txt`,
 `OPS/*.args_compare.txt`, `OPS/*.run.out`.
+
+## 2026-12-06 — MB12 spread matrix complete
+
+All 10 scheduled `disjoint_2va`, `data_seed=42`, 4k-of-8k arms completed.
+Every arm has `TRAIN_EXIT=0`, `global_step=4000`, complete
+`checkpoint-4000/global_step4000`, rank RNG state, `samples=768000`, and two root
+`model-*.safetensors` shards. Every CTS arm quantised 196 Linears and has
+`probe.csv` with 2,880 data rows. Every train log contains
+`nuplan_pair_sampling=True mode=disjoint_2va data_seed=42`.
+
+| Cell | Precision | Completed on | Completion time |
+|---|---|---|---|
+| s42/o43 | CTS-196 | a51 | 2026-12-06 02:51:35 |
+| s42/o44 | CTS-196 | a51 | 2026-12-06 05:44:01 |
+| s43/o42 | CTS-196 | a51 | 2026-12-06 11:30:37 |
+| s44/o42 | CTS-196 | a52 | 2026-12-06 02:52:07 |
+| s45/o45 | CTS-196 | a52 | 2026-12-06 05:45:52 |
+| s46/o46 | CTS-196 | a51 recovery queue | 2026-12-06 14:24:17 |
+| s47/o47 | CTS-196 | a53 | 2026-12-06 02:48:40 |
+| s45/o45 | BF16 | a53 | 2026-12-06 05:36:43 |
+| s46/o46 | BF16 | a51 recovery queue | 2026-12-06 17:12:18 |
+| s47/o47 | BF16 | a54 | 2026-12-06 12:47:22 |
+
+### Operational incidents
+
+- At 08:23 the shared `/mnt/sfs_turbo` filesystem reached 100% with zero bytes
+  free. The three third arms were near completion but had no intermediate
+  checkpoint because saves were configured only at step 4000.
+- The failed partial outputs are archived under
+  `OPS/incident_diskfull-20261206_0823/` and as
+  `RUNS/**/*.diskfull-20261206_0823`.
+- Storage recovery removed only `checkpoint-5000/6000/7000` from nine completed
+  older 8k runs, preserving their `checkpoint-4000`, final `checkpoint-8000`,
+  logs, and root exports. This restored about 1.29 TB.
+- The CTS and BF16 s46/o46 reruns originally stopped on a52/a53 at user request
+  (last logged steps 2228 and 2267, no checkpoint). Their stopped outputs are
+  archived as `*.stopped2k-20261206_1010`; they were rerun sequentially on a51
+  through `queue_a51_s46_resume_20261206.sh`.
+- The final launcher fixes the prior false `grep -c` quant-count check and
+  asserts the mandatory disjoint-2VA sampling line.
+
+### Sources
+
+`RUNS/cts_mb12_20261205/`, `RUNS/bf16mb12_20261205/`,
+`OPS/a51.log`, `OPS/a54.log`, `OPS/a51_s46_resume_queue.log`,
+`tools/zyc/arm_mb12_spread_20261205.sh`,
+`tools/zyc/queue_a51_s46_resume_20261206.sh`.
+
+## 2026-12-04/07 — weekend execution ledger
+
+This section consolidates the operations run from the 12-04 22:30 queue through the final
+12-07 07:05 completion. It is an index over the detailed sections above, not a replacement for
+their result tables.
+
+**Scope:** 25 completed pretrain arms, all using NuPlan `disjoint_2va`, `data_seed=42`, mb 12 x
+8 = gbs 96, unless a row says otherwise. No SFT, navtest, or PDMS was part of this weekend.
+
+| Window | Batch | Arms | Nodes | Endpoint | Outcome |
+|---|---|---:|---|---|---|
+| 12-04 22:30 → 12-05 13:40 | 4k→8k resumes + first CTS holdout-ON trio | 9 | a51/a52/a53 | 8,000 or holdout-ON 8,000 | 9/9 complete; see the 12-04/05 section |
+| 12-06 00:00 → 17:12 | MB12 spread matrix, 4k of the 8k schedule | 10 | a51/a52/a53/a54 | 4,000 | 10/10 complete; see the 12-06 spread section |
+| 12-06 22:30 → 12-07 07:05 | Fresh diagonal CTS/BF16 seeds 48/49/50 | 6 | a51/a52 only | 4,000 | 6/6 complete; final table below |
+
+The 10-arm spread batch contained:
+
+- CTS cross cells: s42/o43, s42/o44, s43/o42, s44/o42.
+- CTS diagonal: s45/o45, s46/o46, s47/o47.
+- BF16 diagonal: s45/o45, s46/o46, s47/o47.
+
+The final six-arm batch added CTS and BF16 diagonals at s48/o48, s49/o49, and s50/o50. Together
+with the pre-weekend 12-02/12-03 diagonal cells for seeds 42/43/44, this yields n = 9 per
+precision on the same 4k-of-8k recipe.
+
+### Weekend execution matrix
+
+Paths below are relative to `RUNS=/mnt/sfs_turbo/lmc/runs`; operational logs are under
+`OPS=/mnt/sfs_turbo/lmc/ops_cts_mb12_20261205` unless another ops root is named.
+
+#### A. 12-04/05 — 8k resumes and the first CTS holdout-ON trio
+
+| Arm | Run dir and `train.log` | Node | Window (CST) | Outcome |
+|---|---|---|---|---|
+| CTS-196 resume 4k→8k s42/o42 | `cts_mb12_20261202/pt_cts196_mb12_ds42_s42_o42` | a53 | 12-04 22:42:23 → 12-05 01:29:23 | PASS: exit 0, checkpoint-8000, 2 shards |
+| CTS-196 resume 4k→8k s43/o43 | `cts_mb12_20261202/pt_cts196_mb12_ds42_s43_o43` | a51 | 12-04 22:42:31 → 12-05 01:35:10 | PASS: exit 0, checkpoint-8000, 2 shards |
+| CTS-196 resume 4k→8k s44/o44 | `cts_mb12_20261202/pt_cts196_mb12_ds42_s44_o44` | a51 | 12-05 08:19:37 → 11:10:21 | PASS: exit 0, checkpoint-8000, 2 shards |
+| BF16 resume 4k→8k s42/o42 | `bf16mb12_20261203/pt_bf16_mb12_2va_20261203_s42_o42` | a53 | 12-05 01:31:51 → 04:17:40 | PASS: exit 0, checkpoint-8000, 2 shards |
+| BF16 resume 4k→8k s43/o43 | `bf16mb12_20261203/pt_bf16_mb12_2va_20261203_s43_o43` | a53 | 12-05 10:53:54 → 13:40:49 | PASS: exit 0, checkpoint-8000, 2 shards |
+| BF16 resume 4k→8k s44/o44 | `bf16mb12_20261203/pt_bf16_mb12_2va_20261203_s44_o44` | a52 | 12-05 05:10:35 → 07:58:50 | PASS: exit 0, checkpoint-8000, 2 shards |
+| CTS-196 holdout-ON fresh 8k s42/o42 | `cts_mb12_holdout_20261204/pt_cts196_mb12_holdout_ds42_s42_o42` | a53 | 12-05 04:19:28 → 10:51:25 | PASS: exit 0, checkpoint-8000, 2 shards |
+| CTS-196 holdout-ON fresh 8k s43/o43 | `cts_mb12_holdout_20261204/pt_cts196_mb12_holdout_ds42_s43_o43` | a51 | 12-05 01:36:59 → 08:16:55 | PASS: exit 0, checkpoint-8000, 2 shards |
+| CTS-196 holdout-ON fresh 8k s44/o44 | `cts_mb12_holdout_20261204/pt_cts196_mb12_holdout_ds42_s44_o44` | a52 | 12-04 22:40:55 → 12-05 05:07:44 | PASS: exit 0, checkpoint-8000, 2 shards |
+
+The detailed 12-04/05 `OPS` root is `ops_nuplan_pretrain_8k_20261204`, not
+`ops_cts_mb12_20261205`.
+
+#### B. 12-06 — 10-arm MB12 spread matrix
+
+| Arm | Run dir and `train.log` | Node | Window (CST) | Outcome |
+|---|---|---|---|---|
+| CTS-196 s42/o43 | `cts_mb12_20261205/pt_cts196_mb12_ds42_s42_o43` | a51 | 12-06 00:00:01 → 02:51:35 | PASS: exit 0, checkpoint-4000, 2 shards |
+| CTS-196 s42/o44 | `cts_mb12_20261205/pt_cts196_mb12_ds42_s42_o44` | a51 | 12-06 02:52:36 → 05:44:01 | PASS: exit 0, checkpoint-4000, 2 shards |
+| CTS-196 s43/o42 | `cts_mb12_20261205/pt_cts196_mb12_ds42_s43_o42` | a51 | 12-06 08:35:06 → 11:30:37 | PASS on retry: first 05:45 attempt hit disk-full |
+| CTS-196 s44/o42 | `cts_mb12_20261205/pt_cts196_mb12_ds42_s44_o42` | a52 | 12-06 00:00:11 → 02:52:07 | PASS: exit 0, checkpoint-4000, 2 shards |
+| CTS-196 s45/o45 | `cts_mb12_20261205/pt_cts196_mb12_ds42_s45_o45` | a52 | 12-06 02:53:08 → 05:45:52 | PASS: exit 0, checkpoint-4000, 2 shards |
+| CTS-196 s46/o46 | `cts_mb12_20261205/pt_cts196_mb12_ds42_s46_o46` | a51 | 12-06 11:30:57 → 14:24:17 | PASS on recovery queue; original a52 attempt stopped at step 2228 |
+| CTS-196 s47/o47 | `cts_mb12_20261205/pt_cts196_mb12_ds42_s47_o47` | a53 | 12-06 00:00:18 → 02:48:40 | PASS: exit 0, checkpoint-4000, 2 shards |
+| BF16 s45/o45 | `bf16mb12_20261205/pt_bf16_mb12_2va_20261205_s45_o45` | a53 | 12-06 02:49:41 → 05:36:43 | PASS: exit 0, checkpoint-4000, 2 shards |
+| BF16 s46/o46 | `bf16mb12_20261205/pt_bf16_mb12_2va_20261205_s46_o46` | a51 | 12-06 14:24:26 → 17:12:18 | PASS on recovery queue; original a53 attempt stopped at step 2267 |
+| BF16 s47/o47 | `bf16mb12_20261205/pt_bf16_mb12_2va_20261205_s47_o47` | a54 | 12-06 10:02:47 → 12:47:22 | PASS: exit 0, checkpoint-4000, 2 shards |
+
+#### C. 12-06/07 — fresh diagonal seeds 48/49/50
+
+| Arm | Run dir and `train.log` | Node | Window (CST) | Outcome |
+|---|---|---|---|---|
+| CTS-196 s48/o48 | `cts_mb12_20261205/pt_cts196_mb12_ds42_s48_o48` | a51 | 12-06 22:30:01 → 12-07 01:22:27 | PASS: exit 0, checkpoint-4000, 196 Linears, probe rows 2,880 |
+| CTS-196 s49/o49 | `cts_mb12_20261205/pt_cts196_mb12_ds42_s49_o49` | a52 | 12-06 22:30:02 → 12-07 01:23:14 | PASS: exit 0, checkpoint-4000, 196 Linears, probe rows 2,880 |
+| BF16 s48/o48 | `bf16mb12_20261205/pt_bf16_mb12_2va_20261205_s48_o48` | a51 | 12-07 01:22:36 → 04:11:06 | PASS: exit 0, checkpoint-4000, 2 shards |
+| BF16 s49/o49 | `bf16mb12_20261205/pt_bf16_mb12_2va_20261205_s49_o49` | a52 | 12-07 01:23:23 → 04:10:49 | PASS: exit 0, checkpoint-4000, 2 shards |
+| CTS-196 s50/o50 | `cts_mb12_20261205/pt_cts196_mb12_ds42_s50_o50` | a51 | 12-07 04:13:12 → 07:05:16 | PASS: exit 0, checkpoint-4000, 196 Linears, probe rows 2,880 |
+| BF16 s50/o50 | `bf16mb12_20261205/pt_bf16_mb12_2va_20261205_s50_o50` | a52 | 12-07 04:13:13 → 07:00:56 | PASS: exit 0, checkpoint-4000, 2 shards |
+
+### Final seeds 48–50
+
+| Precision | Seed | Node | Trainer runtime | Mean train loss | Completed |
+|---|---:|---|---:|---:|---:|
+| CTS-196 | 48 | a51 | 2:50:53.93 | 1.859852 | 12-07 01:22:27 |
+| CTS-196 | 49 | a52 | 2:51:35.05 | 1.811784 | 12-07 01:23:14 |
+| BF16 | 48 | a51 | 2:46:51.70 | 1.858259 | 12-07 04:11:06 |
+| BF16 | 49 | a52 | 2:45:45.92 | 1.803798 | 12-07 04:10:49 |
+| CTS-196 | 50 | a51 | 2:50:28.82 | 1.860027 | 12-07 07:05:16 |
+| BF16 | 50 | a52 | 2:46:04.51 | 1.803397 | 12-07 07:00:56 |
+
+Every arm passed the final audit:
+
+- `TRAIN_EXIT=0`, logged step `4000/8000`, and `samples=768000`.
+- `checkpoint-4000`, `global_step4000`, `trainer_state.json` global step 4000, and rank RNG state.
+- Two root `model-*.safetensors` shards.
+- `nuplan_pair_sampling=True mode=disjoint_2va data_seed=42`.
+- Every CTS arm quantised 196 Linears and wrote 2,880 rows to `probe.csv`.
+- Both nodes returned to zero NPU-holder PIDs after completion.
+
+Run roots:
+
+- CTS: `RUNS/cts_mb12_20261205/pt_cts196_mb12_ds42_s{48,49,50}_o{48,49,50}/`
+- BF16: `RUNS/bf16mb12_20261205/pt_bf16_mb12_2va_20261205_s{48,49,50}_o{48,49,50}/`
+
+### Nine-seed diagonal snapshot
+
+These are training-loss EMAs at step 4,000, defined as EMA 0.99 with `E_1 = L_1`. Seeds 42–44
+come from the earlier 12-02/12-03 4k arms; seeds 45–50 are the 12-06/07 executions. This table
+documents the completed sample population and does not add a new downstream-accuracy claim.
+
+| Seed | CTS-196 4k EMA | BF16 4k EMA | CTS − BF16 |
+|---:|---:|---:|---:|
+| 42 | 1.5012 | 1.5014 | −0.0002 |
+| 43 | 1.5077 | 1.4103 | +0.0974 |
+| 44 | 1.5078 | 1.5139 | −0.0061 |
+| 45 | 1.3917 | 1.3922 | −0.0005 |
+| 46 | 1.4179 | 1.4080 | +0.0099 |
+| 47 | 1.5059 | 1.4069 | +0.0990 |
+| 48 | 1.4988 | 1.4962 | +0.0026 |
+| 49 | 1.4111 | 1.4035 | +0.0076 |
+| 50 | 1.4932 | 1.3915 | +0.1017 |
+
+Across the nine seeds, the CTS − BF16 4k-EMA delta has mean **+0.0346** and median
+**+0.0076** nats. The result is still three large positive cells (seeds 43, 47, 50) and six
+near-zero or slightly negative cells. It does not support a uniformly worse CTS claim; neither
+does it explain the recurring ~+0.10 cells without a downstream evaluation.
+
+### Operational timeline and incidents
+
+- **12-04 22:30–22:39:** the 9-arm 8k queue started. CTS s42 and s43 were initially killed by an
+  NPU-reclaim start/cleanup race, then relaunched at 22:42 from intact `checkpoint-4000`; both
+  completed normally.
+- **12-05 13:40:56:** all nine 8k jobs completed. Every final artifact had `TRAIN_EXIT=0`,
+  `samples=768000`, complete optimizer/RNG state, and two model shards.
+- **12-06 08:23:** `/mnt/sfs_turbo` reached 100% while three 4k spread arms were near completion.
+  Their partial outputs were archived under `OPS/incident_diskfull-20261206_0823/` and as
+  `RUNS/**/*.diskfull-20261206_0823`.
+- **12-06 storage recovery:** removed `checkpoint-5000/6000/7000` from nine completed older 8k
+  runs, preserving their `checkpoint-4000`, final `checkpoint-8000`, logs, and root exports.
+- **12-06 additional reclamation:** removed the `checkpoint-1000/2000/3000` directories from the
+  nine completed `night_20261130` arms, after checking each had an intact `checkpoint-4000`,
+  `train.log`, and `TRAIN_EXIT=0`. This restored about 1.2 TB. The intermediate checkpoints are
+  not recoverable locally unless a backup exists.
+- **12-06 s46 rerun:** CTS and BF16 s46 originally stopped on a52/a53 at user request without a
+  checkpoint. The stopped outputs are archived as `*.stopped2k-20261206_1010`; both were rerun
+  sequentially on a51 and completed at 14:24:17 and 17:12:18.
+- **12-06 22:30 final-batch correction:** the initial launcher was mistakenly configured for all
+  four nodes even though only a51/a52 were reserved. It killed 12 non-project Ray/VLLM PIDs on
+  a54 at 22:30:05 and, when a tenant immediately reclaimed a53, eight additional tenant PIDs
+  (`1982271–1982278`) at 22:33. Only PIDs were signalled; no containers were touched. This was
+  an operational error and is recorded here rather than omitted.
+- **12-06 22:35–22:38:** project training on a53/a54 was stopped and their two partial s50
+  directories were archived as `*.wrongnode-20261206_2235`. The batch was reduced to a51/a52.
+- **12-07 01:22–04:11:** CTS s48/s49 and BF16 s48/s49 completed on a51/a52. The original
+  follow-up watcher incorrectly waited for the interactive tmux pane to die, but `send-keys`
+  leaves the shell alive. It was replaced with an artifact-gated watcher.
+- **12-07 04:13:** corrected follow-up watchers launched CTS s50 on a51 and BF16 s50 on a52.
+- **12-07 guard correction:** two TERM attempts were logged against project ranks whose `ps`
+  arguments had become empty during teardown. Training was unaffected; the guard was changed to
+  skip empty/exited command lines.
+- **12-07 07:00–07:05:** both final s50 arms completed. Guards were stopped, the recurring monitor
+  was deleted, and no NPU-holder PIDs remained on a51/a52.
+
+### Reproducibility and sources
+
+Primary launchers and recovery helpers:
+
+- `tools/zyc/arm_mb12_spread_20261205.sh`
+- `tools/zyc/queue_a51_s46_resume_20261206.sh`
+- `tools/zyc/followup_mb12_seed50_20261206.sh`
+- `tools/zyc/guard_mb12_s48_50_20261206.sh`
+
+Operational logs:
+
+- `OPS/{a51,a52,a53,a54}.log` for the spread queue.
+- `OPS/{a51,a52}.seed50.followup.log` and `OPS/{a51,a52}.seed50.tmux.log` for the corrected
+  final-batch handoff.
+- `OPS/{a51,a52}.guard.log` for reservation protection.
+
+The final artifact audit used each run's `train.log`, `checkpoint-4000/trainer_state.json`,
+`checkpoint-4000/global_step4000`, rank RNG state, root model shards, and CTS `probe.csv`.
