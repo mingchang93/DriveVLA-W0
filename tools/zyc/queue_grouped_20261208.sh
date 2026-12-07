@@ -123,6 +123,7 @@ kill_npu_holders() {
 
 pretrain() {
   local tag=$1 expect_steps=$2 expect_quant=$3 probe_every=$4 layer_every=$5
+  shift 5
   local out="$RUNS/$tag"
   local ex ck quant samples pairmode grouped probe_files
   local -a e=(
