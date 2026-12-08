@@ -6,6 +6,9 @@ HOST_MODEL_PATH="${HOST_MODEL_PATH:-/models/Qwen3-VL-8B-Instruct}"
 HOST_SD_PATH="${HOST_SD_PATH:-/models/stable-diffusion-v1-5}"
 HOST_OUTPUT_PATH="${HOST_OUTPUT_PATH:-${PWD}/results}"
 NPROC="${NPROC:-8}"
+BATCH_SIZE="${BATCH_SIZE:-1}"
+STEPS="${STEPS:-50}"
+ATTN="${ATTN:-fa2}"
 
 if (( NPROC < 1 || NPROC > 8 )); then
     echo "NPROC must be between 1 and 8" >&2
@@ -58,5 +61,8 @@ exec docker run --rm -i "${tty_args[@]}" \
     -v "${HOST_SD_PATH}:/models/stable-diffusion-v1-5:ro" \
     -v "${HOST_OUTPUT_PATH}:/outputs" \
     -e "NPROC=${NPROC}" \
+    -e "BATCH_SIZE=${BATCH_SIZE}" \
+    -e "STEPS=${STEPS}" \
+    -e "ATTN=${ATTN}" \
     "$IMAGE" \
     "$@"
