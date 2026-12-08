@@ -6,7 +6,7 @@ HOST_MODEL_PATH="${HOST_MODEL_PATH:-/models/Qwen3-VL-8B-Instruct}"
 HOST_SD_PATH="${HOST_SD_PATH:-/models/stable-diffusion-v1-5}"
 HOST_OUTPUT_PATH="${HOST_OUTPUT_PATH:-${PWD}/results}"
 NPROC="${NPROC:-8}"
-BATCH_SIZE="${BATCH_SIZE:-1}"
+BATCH_SIZE="${BATCH_SIZE:-24}"
 STEPS="${STEPS:-50}"
 ATTN="${ATTN:-fa2}"
 

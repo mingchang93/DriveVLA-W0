@@ -39,7 +39,7 @@ EXP_NAME="navsim"
 
 NGPUS=8
 MASTER_PORT=23458
-BATCH_SIZE=64
+BATCH_SIZE=24
 GRAD_ACCUM=1
 NUM_WORKERS=24
 PIN_MEMORY=true
@@ -108,7 +108,7 @@ Model:
 
 Training:
   --ngpus <n>                  (8)
-  --batch_size <n>             per-device batch, must be >= 2 (default: 64)
+  --batch_size <n>             per-device batch (default: 24; MBS=32 OOMs at L≈2989)
   --grad_accum <n>             (1)
   --num_workers <n>            (24)
   --pin_memory <bool>          (true; false avoids the pinned-host-memory limit)

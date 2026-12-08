@@ -80,13 +80,15 @@ docker run --rm -it "${NPU_ARGS[@]}" \
   drivevla-ross-qwen3vl:20261208
 ```
 
-Defaults are 8 ranks, batch size 1 per rank, 50 steps, and MFU measurement over
-steps 21–50. Override them with environment variables or harness arguments:
+Defaults are 8 ranks, micro-batch size 24 per rank, 50 steps, and MFU
+measurement over steps 21–50. MBS=24 is the highest successful tested point
+(88.6 GB peak HBM); MBS=32 OOMs. Override the controls with environment
+variables:
 
 ```bash
 docker run --rm -it \
   "${NPU_ARGS[@]}" \
-  -e BATCH_SIZE=1 -e STEPS=20 \
+  -e BATCH_SIZE=20 -e STEPS=20 \
   -v /path/to/Qwen3-VL-8B-Instruct:/models/Qwen3-VL-8B-Instruct:ro \
   -v /path/to/stable-diffusion-v1-5:/models/stable-diffusion-v1-5:ro \
   -v "$PWD/results:/outputs" \

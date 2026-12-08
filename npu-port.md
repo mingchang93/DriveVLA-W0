@@ -2350,3 +2350,83 @@ RMSNorm+RoPE, expandable segments, pinning, real 20× subset: **bs 24–27,
 `utils/flops_mindspeed.py --include_recompute` raises this to **62.19%
 executed MFU at bs27** (+13.77 pp) — the ceiling recomputation-off cannot
 reach because it does not fit above bs8.
+
+---
+
+## Appendix — Full Qwen3-VL-8B ROSS MBS / MFU scan (2026-12-08)
+
+Scope: the self-contained `drivevla-ross-qwen3vl:20261208` image on 8×950DT,
+native DriveVLA-W0 ROSS training, DeepSpeed ZeRO-2, fa2, bf16, valid-token CE,
+gradient checkpointing, and the baked ROSS mock sample.
+
+The sample has:
+
+| component | tokens |
+|---|---:|
+| Image 1, `grid_thw=[1,50,100]` | 1,250 |
+| Image 2, `grid_thw=[1,50,100]` | 1,250 |
+| Prompt + FAST action + chat template | 489 |
+| **Total sequence length** | **2,989** |
+
+This is an OOM-boundary screen, not a steady-state 50-step plateau: each MBS was
+run for one optimizer step after model/container startup. The measured step
+times are therefore screening values, while the pass/OOM boundary and the
+relative batch-size trend are the primary result. The exact range 25–31 was
+not probed.
+
+| MBS/rank | global BS | step time | samples/s | useful MFU | executed MFU | peak HBM |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 8 | 4.618 s | 1.73 | 9.07% | 11.68% | 46.0 GB |
+| 2 | 16 | 5.146 s | 3.11 | 16.28% | 20.97% | 46.1 GB |
+| 3 | 24 | 6.005 s | 4.00 | 20.92% | 26.95% | 46.2 GB |
+| 4 | 32 | 6.678 s | 4.79 | 25.09% | 32.31% | 46.3 GB |
+| 5 | 40 | 7.385 s | 5.42 | 28.36% | 36.52% | 46.4 GB |
+| 6 | 48 | 8.034 s | 5.97 | 31.28% | 40.28% | 46.5 GB |
+| 8 | 64 | 9.367 s | 6.83 | 35.77% | 46.07% | 46.7 GB |
+| 10 | 80 | 10.737 s | 7.45 | 39.01% | 50.24% | 51.2 GB |
+| 12 | 96 | 12.275 s | 7.82 | 40.94% | 52.73% | 56.5 GB |
+| 16 | 128 | 15.434 s | 8.29 | 43.42% | 55.92% | 67.2 GB |
+| 20 | 160 | 18.592 s | 8.61 | 45.06% | 58.03% | 77.9 GB |
+| **24** | **192** | **21.936 s** | **8.75** | **45.82%** | **59.02%** | **88.6 GB** |
+| 32 | 256 | — | — | — | — | **OOM** |
+
+At MBS=32, one rank had 88.16 GiB active and needed another 2.19 GiB on a
+91.75 GiB device. MBS=24 is the highest successful point tested.
+
+MFU was calculated with `utils/flops_mindspeed.py`:
+
+```bash
+python utils/flops_mindspeed.py \
+  --hf_path /mnt/sfs_turbo/models/Qwen3-VL-8B-Instruct \
+  --sd_path /mnt/sfs_turbo/models/stable-diffusion-v1-5 \
+  --llm_seqlens 2989 \
+  --vit_seqlens 5000 5000 \
+  --gbs 24 --device_num 1 \
+  --step_time 21.93559025414288 \
+  --hardware_flops 486e12 \
+  --include_recompute
+```
+
+At MBS=24:
+
+| quantity | value |
+|---|---:|
+| Useful FLOPs/sample, text + ViT + ROSS | 2.0355e14 |
+| ROSS UNet + VAE contribution | 2.4355e12 |
+| Useful rate/device | 2.2271e14 FLOP/s |
+| Executed rate/device incl. recompute | 2.8682e14 FLOP/s |
+| Useful aggregate, 8 devices | 1,781.7 TFLOPS |
+| Executed aggregate, 8 devices | 2,294.6 TFLOPS |
+| **Useful MFU** | **45.82%** |
+| **Executed MFU including recompute** | **59.02%** |
+
+The earlier **57.76% useful / 74.56% executed** figure is a different scope: a
+stock Qwen3-VL backbone probe with one 1600×1600 image, independent ranks (no
+DDP/HCCL or DeepSpeed), and no ROSS SD branch. For the full ROSS MBS=24 step,
+excluding the ROSS term from the same timing gives 45.28% useful / 58.47%
+executed; including ROSS gives the 45.82% / 59.02% above. The two MFU figures
+must not be compared as the same workload.
+
+The container ROSS launcher now defaults to MBS=24. The 88.6 GB point leaves
+only about 3.1 GB headroom, so MBS=20 (77.9 GB) is the safer point when
+allocator fragmentation or other tenant activity is a concern.
