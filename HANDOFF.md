@@ -3740,13 +3740,13 @@ shards, the non-empty sample sidecar, and grouped-order validation. All four CTS
 196 Linears; every CTS probe gate passed on all eight ranks (21 labels per role for layers
 0/14/27, 196 labels per role in `layer.csv`).
 
-| Arm | Steps | EMA 0.99 | Last loss | Pure | Mean scenes/block | p90 | Max |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| CTS s43/o43 | 4k | 1.437951 | 1.830600 | 70.2844% | 1.297 | 2 | 2 |
-| CTS s47/o47 | 4k | 1.364164 | 0.694000 | 70.0812% | 1.299 | 2 | 2 |
-| BF16 s43/o43 | 4k | 1.436738 | 1.823700 | 70.2844% | 1.297 | 2 | 2 |
-| CTS s50/o50 | 4k | 1.375594 | 1.307400 | 70.3156% | 1.297 | 2 | 2 |
-| CTS s42/o42 | 2k | 1.493326 | 1.338500 | 70.4937% | 1.295 | 2 | 2 |
+| Arm | Run directory under `/mnt/sfs_turbo/lmc/runs/grouped_20261208/` | Steps | EMA 0.99 | Last loss | Pure | Mean scenes/block | p90 | Max |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| CTS s43/o43 | `pt_cts196_mb12_grouped_s43_o43_4000` | 4k | 1.437951 | 1.830600 | 70.2844% | 1.297 | 2 | 2 |
+| CTS s47/o47 | `pt_cts196_mb12_grouped_s47_o47_4000` | 4k | 1.364164 | 0.694000 | 70.0812% | 1.299 | 2 | 2 |
+| BF16 s43/o43 | `pt_bf16_mb12_grouped_s43_o43_4000` | 4k | 1.436738 | 1.823700 | 70.2844% | 1.297 | 2 | 2 |
+| CTS s50/o50 | `pt_cts196_mb12_grouped_s50_o50_4000` | 4k | 1.375594 | 1.307400 | 70.3156% | 1.297 | 2 | 2 |
+| CTS s42/o42 | `pt_cts196_mb12_grouped_s42_o42_2000` | 2k | 1.493326 | 1.338500 | 70.4937% | 1.295 | 2 | 2 |
 
 Against the ungrouped 4k references, CTS s43 moved from 1.5077 to **1.43795**, CTS s47 from
 1.5059 to **1.36416**, and CTS s50 from 1.4932 to **1.37559**. BF16 s43 was 1.43674 grouped
