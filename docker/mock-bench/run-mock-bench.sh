@@ -62,7 +62,7 @@ print("self-check=OK")
 PY
 fi
 
-exec torchrun \
+exec python -m torch.distributed.run \
     --standalone \
     --nnodes=1 \
     --nproc_per_node="$NPROC" \

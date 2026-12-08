@@ -109,6 +109,9 @@ data
 
 debug_output/
 
+# Staged into the self-contained Docker image at build time.
+docker/mock-bench/runtime/
+
 *.pyc
 
 # Codegraph local index

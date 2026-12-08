@@ -2,7 +2,8 @@
 
 The image contains:
 
-- Ascend 950 / CANN 9.2 runtime and `torch` + `torch_npu`
+- Ascend 950 / CANN 9.2 runtime
+- the tested Python 3.12 environment with `torch` 2.11 and `torch_npu` 2.11
 - vendored Transformers 4.56 with the Qwen3-VL implementation
 - the throughput harness and a reference result
 - the complete 64-sample `2500 image + 500 text` mock dataset
@@ -15,6 +16,9 @@ The only external application input is the model checkpoint. Mount it at
 Run from the repository root:
 
 ```bash
+mkdir -p docker/mock-bench/runtime
+cp -a /path/to/tested/venv-hif8 docker/mock-bench/runtime/venv
+
 docker build \
   -f docker/mock-bench/Dockerfile \
   -t drivevla-qwen3vl-bench:20261208 .
@@ -22,7 +26,13 @@ docker build \
 docker save \
   drivevla-qwen3vl-bench:20261208 \
   | gzip -1 > drivevla-qwen3vl-bench-20261208.tar.gz
+
+rm -rf docker/mock-bench/runtime
 ```
+
+The `runtime/venv` staging directory is intentionally ignored by Git. It is
+copied into the image and makes the resulting image independent of the
+originating host's virtualenv and shared filesystem.
 
 ## Load and run on another host
 

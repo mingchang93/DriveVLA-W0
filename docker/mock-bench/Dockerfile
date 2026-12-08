@@ -5,13 +5,15 @@
 #
 # The model files, torch/CANN runtime, vendored Transformers, benchmark code,
 # and mock dataset are all provided by this image or that model mount.
-FROM drivervla-torch-npu2.14.0-cann9.2.0-950-openeuler24.03-py3.12:v1
+FROM swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.2.0-950-openeuler24.03-py3.12
 
 LABEL org.opencontainers.image.title="DriveVLA-W0 Qwen3-VL mock benchmark"
 LABEL org.opencontainers.image.description="Self-contained Ascend NPU Qwen3-VL-8B backbone throughput probe"
 LABEL org.opencontainers.image.source="https://github.com/mingchang93/DriveVLA-W0"
 
-ENV PYTHONUNBUFFERED=1 \
+ENV VIRTUAL_ENV=/opt/venv \
+    PATH=/opt/venv/bin:$PATH \
+    PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/opt/drivevla/vendor/transformers/src \
     CPU_AFFINITY_CONF=1 \
@@ -27,25 +29,22 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /opt/drivevla
 
+# This is the exact tested Python environment (torch 2.11, torch_npu 2.11,
+# Transformers dependencies, DeepSpeed, and image-processing packages). The
+# build context is prepared with docker/mock-bench/prepare-context.sh.
+COPY docker/mock-bench/runtime/venv /opt/venv
 COPY reference/transformers/src /opt/drivevla/vendor/transformers/src
 COPY tools/mock_backbone_bench.py /opt/drivevla/mock_backbone_bench.py
 COPY tools/mock_backbone_result_20261208.json /opt/drivevla/reference-result.json
 COPY docker/mock_data /opt/drivevla/data/mock_2500img_500txt
 COPY docker/mock-bench/run-mock-bench.sh /usr/local/bin/run-mock-bench
 
-RUN chmod 0755 /usr/local/bin/run-mock-bench \
+RUN rm -f /opt/venv/bin/python3.12 \
+    && ln -s /usr/local/python3.12.15/bin/python3.12 /opt/venv/bin/python3.12 \
+    && sed -i 's#^home = .*#home = /usr/local/python3.12.15/bin#' /opt/venv/pyvenv.cfg \
+    && chmod 0755 /usr/local/bin/run-mock-bench \
     && mkdir -p /models /outputs \
-    && python - <<'PY'
-import torch
-import torch_npu
-import transformers
-from transformers import Qwen3VLForConditionalGeneration
-
-print("torch", torch.__version__)
-print("torch_npu", torch_npu.__version__)
-print("transformers", transformers.__version__)
-print("qwen3vl", Qwen3VLForConditionalGeneration.__name__)
-PY
+    && python -c 'import torch, torch_npu, transformers; from transformers import Qwen3VLForConditionalGeneration; print(torch.__version__, torch_npu.__version__, transformers.__version__, Qwen3VLForConditionalGeneration.__name__)'
 
 VOLUME ["/models", "/outputs"]
 ENTRYPOINT ["/usr/local/bin/run-mock-bench"]
