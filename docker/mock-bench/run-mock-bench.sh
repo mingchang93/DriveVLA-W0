@@ -73,6 +73,6 @@ exec python -m torch.distributed.run \
     --steps "$STEPS" \
     --warmup "$WARMUP" \
     --attn "$ATTN" \
-    --no-deepspeed \
+    --no_deepspeed \
     --output "$OUTPUT_PATH" \
     "$@"
