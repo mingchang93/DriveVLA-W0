@@ -3725,3 +3725,33 @@ runs with intact `checkpoint-4000` and `TRAIN_EXIT=0`; this raised free SFS capa
 450 GB to 1.5 TB. The manifests are under `OPS/grouped_20261208/`. Node-local 30-minute
 monitor and PID-only guard sessions are launched at the reservation boundary. Code commit:
 `a0e0ec2 feat(zyc): scene-grouped mb12 order and 3-layer probes`.
+
+**00:30 launch incident and recovery.** All arms exited immediately with `rc=127` because
+`pretrain()` appended the arm tag itself to `docker exec env`; the function had not shifted its
+five positional arguments before appending caller `KEY=VALUE` entries. `env` therefore tried to
+execute the tag and printed `env: '<tag>': No such file or directory`. No NPU work or output
+directory was created. Commit `0177f87` adds `shift 5`; both idempotent queues were restarted
+immediately at 00:40 after clearing the failure markers, and both trainers reached grouped-order
+dataset construction successfully.
+
+**Final result — 5/5 arms complete, 2026-12-08 08:01 CST.** Every arm passed
+`TRAIN_EXIT=0`, the exact checkpoint/global-step/RNG gates, `samples=768000`, two root model
+shards, the non-empty sample sidecar, and grouped-order validation. All four CTS arms quantised
+196 Linears; every CTS probe gate passed on all eight ranks (21 labels per role for layers
+0/14/27, 196 labels per role in `layer.csv`).
+
+| Arm | Steps | EMA 0.99 | Last loss | Pure | Mean scenes/block | p90 | Max |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| CTS s43/o43 | 4k | 1.437951 | 1.830600 | 70.2844% | 1.297 | 2 | 2 |
+| CTS s47/o47 | 4k | 1.364164 | 0.694000 | 70.0812% | 1.299 | 2 | 2 |
+| BF16 s43/o43 | 4k | 1.436738 | 1.823700 | 70.2844% | 1.297 | 2 | 2 |
+| CTS s50/o50 | 4k | 1.375594 | 1.307400 | 70.3156% | 1.297 | 2 | 2 |
+| CTS s42/o42 | 2k | 1.493326 | 1.338500 | 70.4937% | 1.295 | 2 | 2 |
+
+Against the ungrouped 4k references, CTS s43 moved from 1.5077 to **1.43795**, CTS s47 from
+1.5059 to **1.36416**, and CTS s50 from 1.4932 to **1.37559**. BF16 s43 was 1.43674 grouped
+versus 1.4103 ungrouped. These are training-loss observations only; no downstream claim is made.
+
+Final audit tooling: `tools/zyc/final_audit_grouped.py`. Result JSON:
+`OPS/grouped_20261208/final_audit.json`. Guards and node-local monitor loops were stopped after
+all runs completed; both nodes returned to the 4.8 GB idle HBM baseline. SFS had 758 GB free.
