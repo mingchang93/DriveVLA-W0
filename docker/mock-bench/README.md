@@ -1,15 +1,17 @@
-# Self-contained Qwen3-VL-8B benchmark image
+# Self-contained DriveVLA-W0 Qwen3-VL-8B ROSS image
 
 The image contains:
 
 - Ascend 950 / CANN 9.2 runtime
 - the tested Python 3.12 environment with `torch` 2.11 and `torch_npu` 2.11
 - vendored Transformers 4.56 with the Qwen3-VL implementation
-- the throughput harness and a reference result
-- the complete 64-sample `2500 image + 500 text` mock dataset
+- the native DriveVLA-W0 ROSS trainer, `qwenvl`, and FAST action tokenizer
+- a 64-sample two-image ROSS-format mock dataset (2500 image tokens total)
 
-The only external application input is the model checkpoint. Mount it at
-`/models/Qwen3-VL-8B-Instruct`.
+Two checkpoint mounts are required:
+
+- `/models/Qwen3-VL-8B-Instruct`
+- `/models/stable-diffusion-v1-5` (`unet/`, `vae/`, `scheduler/`)
 
 ## Build and export
 
@@ -21,11 +23,11 @@ cp -a /path/to/tested/venv-hif8 docker/mock-bench/runtime/venv
 
 docker build \
   -f docker/mock-bench/Dockerfile \
-  -t drivevla-qwen3vl-bench:20261208 .
+  -t drivevla-ross-qwen3vl:20261208 .
 
 docker save \
-  drivevla-qwen3vl-bench:20261208 \
-  | gzip -1 > drivevla-qwen3vl-bench-20261208.tar.gz
+  drivevla-ross-qwen3vl:20261208 \
+  | gzip -1 > drivevla-ross-qwen3vl-20261208.tar.gz
 
 rm -rf docker/mock-bench/runtime
 ```
@@ -37,10 +39,10 @@ originating host's virtualenv and shared filesystem.
 ## Load and run on another host
 
 ```bash
-gunzip -c drivevla-qwen3vl-bench-20261208.tar.gz | docker load
+gunzip -c drivevla-ross-qwen3vl-20261208.tar.gz | docker load
 ```
 
-Mount only the model and result directory as application data. The Ascend
+Mount the two checkpoints and result directory as application data. The Ascend
 driver and device nodes are host hardware interfaces and must be passed through:
 
 ```bash
@@ -73,8 +75,9 @@ NPU_ARGS=(
 docker run --rm -it "${NPU_ARGS[@]}" \
   -e NPROC="$NPROC" \
   -v /path/to/Qwen3-VL-8B-Instruct:/models/Qwen3-VL-8B-Instruct:ro \
+  -v /path/to/stable-diffusion-v1-5:/models/stable-diffusion-v1-5:ro \
   -v "$PWD/results:/outputs" \
-  drivevla-qwen3vl-bench:20261208
+  drivevla-ross-qwen3vl:20261208
 ```
 
 Defaults are 8 ranks, batch size 1 per rank, 50 steps, and MFU measurement over
@@ -83,10 +86,11 @@ steps 21–50. Override them with environment variables or harness arguments:
 ```bash
 docker run --rm -it \
   "${NPU_ARGS[@]}" \
-  -e BATCH_SIZE=1 -e STEPS=20 -e WARMUP=10 \
+  -e BATCH_SIZE=1 -e STEPS=20 \
   -v /path/to/Qwen3-VL-8B-Instruct:/models/Qwen3-VL-8B-Instruct:ro \
+  -v /path/to/stable-diffusion-v1-5:/models/stable-diffusion-v1-5:ro \
   -v "$PWD/results:/outputs" \
-  drivevla-qwen3vl-bench:20261208
+  drivevla-ross-qwen3vl:20261208
 ```
 
 Check the image and mounted model without starting training:
@@ -95,9 +99,10 @@ Check the image and mounted model without starting training:
 docker run --rm --runtime=ascend \
   "${NPU_ARGS[@]:1}" \
   -v /path/to/Qwen3-VL-8B-Instruct:/models/Qwen3-VL-8B-Instruct:ro \
-  drivevla-qwen3vl-bench:20261208 --check
+  -v /path/to/stable-diffusion-v1-5:/models/stable-diffusion-v1-5:ro \
+  drivevla-ross-qwen3vl:20261208 --check
 ```
 
-The reference measurement on `ott9-a52` was 0.796 s per rank-step, 10.05
-samples/s, and 30.15k tokens/s over eight ranks. Useful MFU was 57.76%;
-executed MFU including gradient-checkpoint recomputation was 74.56%.
+The stock backbone reference measurement on `ott9-a52` was 0.796 s per
+rank-step, 10.05 samples/s, and 30.15k tokens/s over eight ranks. ROSS adds the
+Stable Diffusion UNet/VAE branch and is measured separately by the trainer.

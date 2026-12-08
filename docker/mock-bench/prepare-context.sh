@@ -16,4 +16,4 @@ cp -a "$SOURCE_VENV" "$DEST"
 
 echo "prepared ${DEST}"
 echo "build with:"
-echo "  docker build -f docker/mock-bench/Dockerfile -t drivevla-qwen3vl-bench:20261208 ."
+echo "  docker build -f docker/mock-bench/Dockerfile -t drivevla-ross-qwen3vl:20261208 ."

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-IMAGE="${IMAGE:-drivevla-qwen3vl-bench:20261208}"
+IMAGE="${IMAGE:-drivevla-ross-qwen3vl:20261208}"
 HOST_MODEL_PATH="${HOST_MODEL_PATH:-/models/Qwen3-VL-8B-Instruct}"
+HOST_SD_PATH="${HOST_SD_PATH:-/models/stable-diffusion-v1-5}"
 HOST_OUTPUT_PATH="${HOST_OUTPUT_PATH:-${PWD}/results}"
 NPROC="${NPROC:-8}"
 
@@ -12,6 +13,10 @@ if (( NPROC < 1 || NPROC > 8 )); then
 fi
 if [[ ! -d "$HOST_MODEL_PATH" ]]; then
     echo "model directory not found: $HOST_MODEL_PATH" >&2
+    exit 1
+fi
+if [[ ! -d "$HOST_SD_PATH" ]]; then
+    echo "Stable Diffusion directory not found: $HOST_SD_PATH" >&2
     exit 1
 fi
 
@@ -50,6 +55,7 @@ exec docker run --rm -i "${tty_args[@]}" \
     -v /usr/bin/hccn_tool:/usr/bin/hccn_tool \
     -v /etc/ascend_install.info:/etc/ascend_install.info:ro \
     -v "${HOST_MODEL_PATH}:/models/Qwen3-VL-8B-Instruct:ro" \
+    -v "${HOST_SD_PATH}:/models/stable-diffusion-v1-5:ro" \
     -v "${HOST_OUTPUT_PATH}:/outputs" \
     -e "NPROC=${NPROC}" \
     "$IMAGE" \
