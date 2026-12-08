@@ -44,7 +44,7 @@ RUN rm -f /opt/venv/bin/python3.12 \
     && sed -i 's#^home = .*#home = /usr/local/python3.12.15/bin#' /opt/venv/pyvenv.cfg \
     && chmod 0755 /usr/local/bin/run-mock-bench \
     && mkdir -p /models /outputs \
-    && python -c 'import torch, torch_npu, transformers; from transformers import Qwen3VLForConditionalGeneration; print(torch.__version__, torch_npu.__version__, transformers.__version__, Qwen3VLForConditionalGeneration.__name__)'
+    && TORCH_DEVICE_BACKEND_AUTOLOAD=0 python -c 'import importlib.metadata as m; import torch, transformers; from transformers import Qwen3VLForConditionalGeneration; print(torch.__version__, m.version("torch-npu"), transformers.__version__, Qwen3VLForConditionalGeneration.__name__)'
 
 VOLUME ["/models", "/outputs"]
 ENTRYPOINT ["/usr/local/bin/run-mock-bench"]
