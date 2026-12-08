@@ -106,3 +106,8 @@ docker run --rm --runtime=ascend \
 The stock backbone reference measurement on `ott9-a52` was 0.796 s per
 rank-step, 10.05 samples/s, and 30.15k tokens/s over eight ranks. ROSS adds the
 Stable Diffusion UNet/VAE branch and is measured separately by the trainer.
+
+The final image was validated on eight NPUs with one real ROSS optimizer step:
+2,500 image tokens, 489 prompt/action/template tokens, 46.0 GB peak HBM, and
+4.62 s for the first step. The run reported `action_loss=15.2150`,
+`ross_loss=0.8012`, and total `loss=16.6459`.
