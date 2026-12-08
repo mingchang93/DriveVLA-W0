@@ -56,7 +56,7 @@ RUN rm -f /opt/venv/bin/python3.12 \
         --source_image /opt/drivevla/data/mock_2500img_500txt/test_pic_h1600_w1600.jpg \
         --out_root /opt/drivevla/data/ross_mock \
         --num_scenes 64 \
-        --prompt_repeats 25 \
+        --prompt_repeats 27 \
     && TORCH_DEVICE_BACKEND_AUTOLOAD=0 python -c 'import importlib.metadata as m, os; import torch, transformers; assert os.path.isfile("/opt/drivevla/reference/transformers/src/transformers/models/qwen3_vl/modeling_qwen3_vl_ross.py"); assert os.path.isfile("/opt/drivevla/configs/fast/tokenizer.json"); print(torch.__version__, m.version("torch-npu"), transformers.__version__, "ross=present")'
 
 VOLUME ["/models", "/outputs"]

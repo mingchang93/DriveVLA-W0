@@ -29,7 +29,7 @@ def main():
     parser.add_argument("--source_image", required=True)
     parser.add_argument("--out_root", required=True)
     parser.add_argument("--num_scenes", type=int, default=64)
-    parser.add_argument("--prompt_repeats", type=int, default=25)
+    parser.add_argument("--prompt_repeats", type=int, default=27)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
