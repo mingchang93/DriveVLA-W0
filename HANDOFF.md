@@ -2005,6 +2005,10 @@ Reading note: `pt_night_gbs8_cts` is the only CTS pretrain on record at a global
 or loss comparison against those arms is confounded by batch, so read this arm against
 `pt_night_gbs8_bf16` — same batch, same seed 42, `deterministic=True` in both logs.
 
+A separate BF16-vs-CTS seed trio at gbs 8 from 2026-12-01 (4,000 of 8,000 steps, lmc's
+`bf16mb1_20261201` / `night_20261130`) is recorded in the 11-30/12-01 section; it is the n=3
+control for the micro-batch-1 comparison and does not belong to this 8k family.
+
 
 ## 2026-11-19 — DTS row 2 and row 3 re-run at pretrain lr 5e-5, refresh-clock verification, one unstable cell
 
@@ -2995,6 +2999,37 @@ dense window 2,000-2,200, roles `g` and `w`); `dw.csv`, `elem.csv`, `struct.csv`
   checkpointed (`ScalePoint` holds plain attributes, not buffers), so a resume re-seeds scales and
   restarts the interval-200 clock while the CTS arms have no such state.
 
+### BF16 mb1 control trio (recorded 2026-12-07; not part of the nine-arm batch)
+
+The 12-01 noon queue (`tools/zyc/arm_bf16_mb1_20261201.sh`, a53/a54, 12:10) ran the BF16 control for
+the three CTS mb1 arms above. Same recipe keys — `disjoint_2va`, `DATA_SEED=42`, `ORDER_SEED=SEED`,
+`mb 1 × 8 = gbs 8`, 4,000 steps of `max_steps=8000` + `STOP_AT_STEP=4000`, `GC=False` — with `HIF8=off`.
+All three: `TRAIN_EXIT=0`, 4,000 logged steps.
+
+Run dirs: `LMC/bf16mb1_20261201/pt_bf16_mb1_2va_20261201_s{42,43,44}`. The handoff previously carried
+only the CTS trio, which is why this control went unrecorded.
+
+End-EMA (alpha 0.99) at step 4,000:
+
+| seed | BF16 mb1 | CTS mb1 | CTS − BF16 |
+|---:|---:|---:|---:|
+| 42 | 1.7080 | 1.7060 | +0.0020 |
+| 43 | 1.7022 | 1.7029 | −0.0007 |
+| 44 | 1.6626 | 1.6622 | +0.0004 |
+| spread | **0.0454** | **0.0438** | — |
+
+At gbs 8 the two precisions coincide within 0.002 nats on every seed, share the same seed ordering
+(42 high, 44 low), and have the same seed spread (0.044-0.045). This is the first n=3 evidence that
+CTS ≡ BF16 at micro-batch 1.
+
+- Supports: at gbs 8 the seed sensitivity is precision-independent, and the CTS-BF16 gap is <=0.002
+  nats at all three seeds.
+- Does not support "mb1 is stable" in an absolute sense: 0.045 nats is ~2.6 %, not zero, and it is
+  the same spread in both precisions.
+- Confound: the mb1 arms see 4,000 x 8 = 32,000 pairs against 384,000 at gbs 96, so this does not
+  isolate per-tensor scale pooling from batch size and coverage. `ORDER_SEED=SEED` keeps init and
+  order coupled, as in every BF16 pretrain arm on record.
+
 ### Operational notes
 
 - `npu-smi 25.1.rc3.1` does **not** list processes in its main table; PIDs only appear under
@@ -3755,3 +3790,81 @@ versus 1.4103 ungrouped. These are training-loss observations only; no downstrea
 Final audit tooling: `tools/zyc/final_audit_grouped.py`. Result JSON:
 `OPS/grouped_20261208/final_audit.json`. Guards and node-local monitor loops were stopped after
 all runs completed; both nodes returned to the 4.8 GB idle HBM baseline. SFS had 758 GB free.
+
+## 2026-12-08 — BF16 mb12 off-diagonal cells: order vs init, four arms (PASS)
+
+The 12-03 BF16 batch had only the diagonal cells, so every BF16 pretrain arm on record set
+`ORDER_SEED=SEED` and init and order moved together. This batch runs the four off-diagonal cells
+of the CTS 12-02 grid in BF16, completing 7 of the 9 BF16 cells.
+
+**Recipe** — BF16, `mb 12 x 8 = gbs 96`, `disjoint_2va`, `data_seed=42`, pinned
+`NUPLAN_PAIR_SAMPLES=768000`, `STEPS=8000` + `STOP_AT_STEP=4000` (first 4k of the 8k cosine),
+`GC=False`, `DATALOADER_PIN_MEMORY=False`, `SAVE_STEPS=2000` (checkpoint-2000/4000 plus the 6.4 GB
+final export). Model seed = `--seed`, order seed = `--pair_order_seed`.
+Launcher: `/mnt/sfs_turbo/lmc/ops_bf16_offdiag_20261208/run_bf16_offdiag.sh` (ops script, not in the
+repo; derived from `tools/zyc/arm_bf16_mb12_20261203.sh`). Armed 2026-12-07 19:25 CST, started
+2026-12-08 01:00:00 CST, finished 06:32 CST. No arm failed, no retry, no NPU-holder cleanup after
+the 01:00 gate; the 30-minute monitor needed no intervention.
+
+| Node | model / order | Run dir (under `/mnt/sfs_turbo/lmc/runs/bf16mb12_offdiag_20261208/`) | Wall (CST) | Last loss | Tail-20 | EMA 0.99 @4k |
+|---|---|---|---:|---:|---:|---:|
+| a53 | 42 / 43 | `pt_bf16_mb12_2va_20261208_s42_o43` | 01:00:02–03:46:17 | 1.5320 | 1.3908 | **1.407742** |
+| a53 | 42 / 44 | `pt_bf16_mb12_2va_20261208_s42_o44` | 03:46:26–06:32:10 | 1.3943 | 1.4003 | **1.414213** |
+| a54 | 43 / 42 | `pt_bf16_mb12_2va_20261208_s43_o42` | 01:00:01–03:44:37 | 1.6387 | 1.5196 | **1.501803** |
+| a54 | 44 / 42 | `pt_bf16_mb12_2va_20261208_s44_o42` | 03:44:47–06:31:17 | 1.4407 | 1.4262 | **1.411215** |
+
+All four: 4,000/4,000 logged steps, `TRAIN_EXIT=0`, `samples=768000`, the BF16-baseline log line,
+`checkpoint-2000` and `checkpoint-4000` with `global_step4000` + `rng_state_0.pth`, and two root
+`model-*.safetensors` shards. The batch is 389 GB on SFS; 812 GB free at the closing audit.
+
+**BF16 grid** (EMA 0.99 at step 4,000; diagonals reused from 12-03, off-diagonals from this batch):
+
+| weights \ order | 42 | 43 | 44 |
+|---|---:|---:|---:|
+| **42** | 1.5014 | **1.4077** | **1.4142** |
+| **43** | **1.5018** | 1.4103 | — |
+| **44** | **1.4112** | — | 1.5139 |
+
+**Same grid in CTS-196 (12-02)**, for the precision contrast:
+
+| weights \ order | 42 | 43 | 44 |
+|---|---:|---:|---:|
+| **42** | 1.5012 | 1.4034 | 1.4165 |
+| **43** | 1.4458 | 1.5077 | — |
+| **44** | 1.4168 | — | 1.5078 |
+
+Per shared cell, BF16 − CTS: `(42,42) +0.0002`, `(42,43) +0.0043`, `(42,44) -0.0023`,
+`(43,42) +0.0560`, `(43,43) -0.0974`, `(44,42) -0.0056`, `(44,44) +0.0061`.
+
+**Reading.**
+
+- **Order alone is now measured in BF16.** At fixed weights 42, changing only the order seed moves
+  the 4k EMA by **-0.0937 / -0.0872 nats** (1.5014 -> 1.4077 / 1.4142). At fixed order 42, changing
+  the weights moves it by 0.0906 nats (1.5018 - 1.4112). So the ~0.10-nat BF16 seed spread is not
+  purely initialisation; order is a first-class lever in BF16 as it was in the HiF8 grids.
+- **The grid is not additive.** `(42,42)` is high while `(42,43)` and `(42,44)` are low;
+  `(43,42)` is high while `(43,43)` is low; `(44,42)` is low while `(44,44)` is high. Same shape as
+  the CTS grid, so a simple "weights term plus order term" decomposition is not available at three
+  seeds per axis.
+- **Five of the seven shared cells agree with CTS within 0.006 nats**, including every cell that
+  does not involve weights 43. The `(43,*)` row is the outlier: `(43,42)` is +0.056 higher in BF16
+  and `(43,43)` is -0.097 lower. That is the same seed-43 mode flip recorded in 12-03, now shown to
+  be order-dependent rather than a property of seed 43 alone.
+- The low mode is reached by different cells per precision: BF16 low at `(43,43)` and `(44,42)`;
+  CTS low at `(42,43)`, `(42,44)`, `(44,42)`.
+
+**Adjacent evidence on the ordering lever.** The scene-grouped run above (same day, different
+sampler: 12-window same-scene blocks) moved the same high-mode seeds down for CTS (s43 1.5077 ->
+1.43795, s47 1.5059 -> 1.36416, s50 1.4932 -> 1.37559) but moved BF16 s43 up (1.4103 -> 1.43674).
+So reordering by segment is not a uniform stabiliser; its sign depends on precision and seed.
+
+**What this does and does not support.** It supports order as a ~0.09-nat lever at fixed init in
+BF16 and the non-additivity of the grid. It does not support a variance decomposition, a claim
+about downstream accuracy (pretrain loss only, no SFT/navtest), or bit-level reproducibility: at
+4k only half the pinned stream is consumed, so "different order" also means "a different 384k-window
+half", one run exists per cell, `(43,44)`/`(44,43)` are still missing, and the code tree was dirty
+at launch (same uncommitted edits as 12-03, no md5 pinned).
+
+Sources: `train.log` and `checkpoint-4000/trainer_state.json` in each run dir above; node logs
+`/mnt/sfs_turbo/lmc/ops_bf16_offdiag_20261208/{a53,a54}.log` (CST) and per-arm `<tag>.out`;
+12-03 diagonals from `runs/bf16mb12_20261203/`; 12-02 CTS grid from the 11-30/12-01 section.
