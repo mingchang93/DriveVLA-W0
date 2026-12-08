@@ -8,8 +8,8 @@
 # two-image dataset are all contained in this image.
 FROM swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:9.2.0-950-openeuler24.03-py3.12
 
-LABEL org.opencontainers.image.title="DriveVLA-W0 Qwen3-VL mock benchmark"
-LABEL org.opencontainers.image.description="Self-contained Ascend NPU Qwen3-VL-8B backbone throughput probe"
+LABEL org.opencontainers.image.title="DriveVLA-W0 Qwen3-VL-8B ROSS"
+LABEL org.opencontainers.image.description="Self-contained Ascend NPU DriveVLA-W0 ROSS training environment"
 LABEL org.opencontainers.image.source="https://github.com/mingchang93/DriveVLA-W0"
 
 ENV VIRTUAL_ENV=/opt/venv \
