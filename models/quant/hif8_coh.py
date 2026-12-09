@@ -58,15 +58,18 @@ def record(role, label, x, scale):
     """x 是量化前的张量，scale 是实际用于除法的那个值。"""
     if not ENABLED or role != ROLE:
         return
-    if _target["label"] is None:
-        _target["label"] = label
-    if label != _target["label"]:
-        return
     try:
         with torch.no_grad():
             s = scale.reshape(-1)[0] if torch.is_tensor(scale) else torch.tensor(float(scale))
             s = s.to(torch.float32)
             if float(s) <= 0:
+                return
+            # Only pin the target after observing a usable scale. Pinning it
+            # earlier lets one invalid first weight label suppress every
+            # later valid label for the entire run.
+            if _target["label"] is None:
+                _target["label"] = label
+            if label != _target["label"]:
                 return
             xf = x.detach().to(torch.float32)
             e = quant_dequant(xf / s) * s - xf
