@@ -26,7 +26,7 @@ patch tokens; ``--gbs`` is the number of samples and the result is divided by
     python utils/flops_mindspeed.py \
         --hf_path /mnt/sfs_turbo/models/Qwen3-VL-8B-Instruct \
         --llm_seqlens 1774 --vit_seqlens 3432 3432 \
-        --gbs 24 --device_num 1 --step_time 12.399 --hardware_flops 486e12
+        --gbs 24 --device_num 1 --step_time 12.399 --hardware_flops 432e12
 """
 
 import argparse
@@ -285,8 +285,8 @@ def get_args():
     p.add_argument("--gbs", type=int, default=1, help="samples in the measured step")
     p.add_argument("--step_time", type=float, required=True, help="step time (s)")
     p.add_argument("--vit_freeze", action="store_true")
-    p.add_argument("--hardware_flops", type=float, default=486e12,
-                   help="per-device peak FLOP/s (default 486 TFLOPS)")
+    p.add_argument("--hardware_flops", type=float, default=432e12,
+                   help="per-device peak FLOP/s (default 432 TFLOPS)")
     p.add_argument("--sd_path", type=str,
                    default="/mnt/sfs_turbo/models/stable-diffusion-v1-5",
                    help="SD1.5 dir holding unet/ and vae/ (ROSS head)")
