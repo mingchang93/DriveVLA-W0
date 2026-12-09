@@ -1180,6 +1180,15 @@ class LazySupervisedNuplan2VAROSSDataset(Dataset):
                         None,
                     )
                 if donor is None:
+                    # A scene whose tail is 0 never enters the heap, so the
+                    # search above cannot see its spare complete blocks. Take
+                    # the most block-rich such scene (deterministic via rank).
+                    donor = min(
+                        (s for s in scene_windows if complete_count[s] > 0),
+                        key=lambda s: (-complete_count[s], scene_rank[s]),
+                        default=None,
+                    )
+                if donor is None:
                     raise RuntimeError(
                         "grouped-order could not repair a small-tail remainder"
                     )
@@ -1189,7 +1198,7 @@ class LazySupervisedNuplan2VAROSSDataset(Dataset):
                     count_a += block
                 elif donor == scene_b:
                     count_b += block
-                else:
+                elif any(item[2] == donor for item in heap):
                     donor_pos = next(
                         pos
                         for pos, item in enumerate(heap)
@@ -1202,6 +1211,10 @@ class LazySupervisedNuplan2VAROSSDataset(Dataset):
                         scene_donor,
                     )
                     heapq.heapify(heap)
+                else:
+                    # Scene has no tail, so it is absent from the heap: give it a
+                    # full block of tail mass and let the normal packing split it.
+                    heapq.heappush(heap, (-block, scene_rank[donor], donor))
                 heapq.heappush(
                     heap, (-count_a, scene_rank[scene_a], scene_a)
                 )
