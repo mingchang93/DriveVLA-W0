@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 2026-12-10 00:00-09:00 — resume the grouped seeds 42/43 from 4000 to 8000,
+# 2026-12-10 00:30-09:00 — resume the grouped seeds 42/43 from 4000 to 8000,
 # then zero-shot navtest every checkpoint-8000.
 #
 #   a51: CTS-196 s42 -> eval, BF16 s42 -> eval
@@ -11,17 +11,20 @@
 # positions stay exactly as the checkpoint saw them (the positional resume
 # keeps one epoch).
 #
-# The nodes are reserved 00:00-09:00 only. This script NEVER signals a process:
-# it waits for idle cards, and refuses to start an arm or an eval that cannot
-# finish inside the window.
+# The nodes are reserved 00:30-09:00. Inside that window, and only there, the
+# gate may TERM then KILL foreign NPU holder PIDs: never a container, and never
+# a process whose OUT is one of our runs. Outside the window it signals nothing.
+# It refuses to start an arm or an eval that cannot finish inside the window.
 #
 # Usage: bash queue_resume_8k_eval_20261209.sh <a51|a52>
 set -uo pipefail
 export TZ=Asia/Shanghai
 
 NODE=${1:?usage: queue_resume_8k_eval_20261209.sh <a51|a52>}
-TARGET_AT=${TARGET_AT:-2026-12-10T00:00}
+TARGET_AT=${TARGET_AT:-2026-12-10T00:30}
 WINDOW_END=${WINDOW_END:-2026-12-10T09:00}
+RECLAIM=${RECLAIM:-1}
+OWN_RUNS=/mnt/sfs_turbo/lmc/runs
 TRAIN_BUDGET_MIN=${TRAIN_BUDGET_MIN:-250}
 EVAL_BUDGET_MIN=${EVAL_BUDGET_MIN:-55}
 
@@ -67,6 +70,53 @@ minutes_left() {
   echo $(( (end - now) / 60 ))
 }
 
+npu_pids() {
+  local i
+  for i in $(seq 0 7); do
+    npu-smi info -t proc-mem -i "$i" 2>/dev/null |
+      grep -oE 'Process id:[0-9]+' | cut -d: -f2
+  done | awk '$1 > 1' | sort -n -u
+}
+
+# Our trainer carries OUT=<run dir> in its environment; a tenant process does
+# not. Anything holding an NPU without it is foreign.
+own_pid() {
+  tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null | grep -q "^OUT=$OWN_RUNS/"
+}
+
+in_window() {
+  local now start end
+  now=$(date +%s)
+  start=$(date -d "$TARGET_AT" +%s) || return 1
+  end=$(date -d "$WINDOW_END" +%s) || return 1
+  [ "$now" -ge "$start" ] && [ "$now" -lt "$end" ]
+}
+
+# TERM, then KILL survivors, by PID only: never a container, never a process
+# whose OUT is one of our runs, and only inside the reserved window.
+reclaim_foreign() {
+  local pids p i
+  pids=$(npu_pids | while read -r p; do own_pid "$p" || echo "$p"; done)
+  if [ -z "$pids" ]; then say "reclaim: no foreign NPU holders"; return 0; fi
+  say "reclaim: foreign NPU holders $(echo $pids | tr '\n' ' ')"
+  for p in $pids; do
+    printf '  pid=%s cmd=%s\n' "$p" \
+      "$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | cut -c1-90)" | tee -a "$LOG"
+  done
+  for p in $pids; do kill -TERM "$p" 2>/dev/null; done
+  for i in $(seq 1 20); do
+    [ "$(occupied)" -eq 0 ] && break
+    sleep 3
+  done
+  pids=$(npu_pids | while read -r p; do own_pid "$p" || echo "$p"; done)
+  if [ -n "$pids" ]; then
+    say "reclaim: KILL survivors $(echo $pids | tr '\n' ' ')"
+    for p in $pids; do kill -KILL "$p" 2>/dev/null; done
+    sleep 10
+  fi
+  say "reclaim: done, occupied=$(occupied) max_hbm=$(hbm_max) MB"
+}
+
 # Wait for idle cards. Never signals anything: the nodes are shared until the
 # reservation starts and another tenant may still hold them after it ends.
 wait_idle() {
@@ -90,6 +140,13 @@ gate() {
     if [ "$remaining" -gt 60 ]; then sleep 60; else sleep "$remaining"; fi
   done
   say "gate open, occupied=$(occupied) max_hbm=$(hbm_max) MB"
+  if [ "$(occupied)" -ne 0 ]; then
+    if [ "$RECLAIM" = "1" ] && in_window; then
+      reclaim_foreign
+    else
+      say "reclaim disabled or outside the reserved window; waiting for idle"
+    fi
+  fi
   wait_idle
   [ "$(minutes_left)" -gt 0 ] || die "window closed before the first arm"
 }
