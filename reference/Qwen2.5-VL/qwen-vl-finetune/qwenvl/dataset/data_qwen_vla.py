@@ -992,7 +992,14 @@ class LazySupervisedNuplan2VAROSSDataset(Dataset):
                 and os.environ.get("PAIR_ORDER_MODE", "random").strip().lower()
                 == "grouped"
             ):
-                self.pair_indices = self._scene_grouped_pair_order(self.pair_indices)
+                if os.environ.get("PAIR_ORDER_GROUP_REMAINDER", "0").strip() == "1":
+                    self.pair_indices = self._scene_grouped_pair_order_all(
+                        self.pair_indices
+                    )
+                else:
+                    self.pair_indices = self._scene_grouped_pair_order(
+                        self.pair_indices
+                    )
             self.pair_set_sha256 = hashlib.sha256(
                 np.sort(self.pair_indices).tobytes()
             ).hexdigest()
@@ -1393,6 +1400,27 @@ class LazySupervisedNuplan2VAROSSDataset(Dataset):
             )
         )
         return grouped_pair_indices
+
+    def _scene_grouped_pair_order_all(self, pair_indices):
+        """Group the part of the pool that the prefix pass leaves untouched.
+
+        ``_scene_grouped_pair_order`` only permutes ``pair_indices[:prefix]``.
+        A run resumed at that boundary skips the prefix by position, so the
+        prefix must keep exactly the set its checkpoint was trained on; the
+        remainder is the only part that can still be grouped.
+        """
+        prefix = int(os.environ.get("PAIR_ORDER_GROUP_PREFIX", "384000"))
+        head = np.asarray(pair_indices[:prefix], dtype=np.int64)
+        tail = np.asarray(pair_indices[prefix:], dtype=np.int64)
+        if tail.size == 0:
+            return head
+        grouped_tail = self._scene_grouped_pair_order(tail)
+        stats = dict(self.grouped_order_stats)
+        stats["head_untouched"] = int(head.size)
+        stats["tail_grouped"] = int(grouped_tail.size)
+        stats["total"] = int(head.size + grouped_tail.size)
+        self.grouped_order_stats = stats
+        return np.concatenate([head, grouped_tail])
 
     def _anchor_bounds(self, scene_len):
         one_sec = int(round(self.frames_per_second * 1.0))

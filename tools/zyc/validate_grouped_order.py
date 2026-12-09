@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """CPU-only validation of the grouped pair-order prefix."""
 
+import argparse
 import os
 import sys
 from types import SimpleNamespace
 
+import numpy as np
 import torch
 from transformers import AutoProcessor, AutoTokenizer
 
@@ -21,9 +23,16 @@ from qwenvl.dataset import data_qwen_vla as dq
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--order-seed", type=int, default=43)
+    ap.add_argument("--remainder", action="store_true",
+                    help="validate PAIR_ORDER_GROUP_REMAINDER=1 (tail grouped, head untouched)")
+    opts = ap.parse_args()
     os.environ.setdefault("PAIR_ORDER_MODE", "grouped")
     os.environ.setdefault("PAIR_ORDER_GROUP_PREFIX", "384000")
     os.environ.setdefault("PAIR_ORDER_BLOCK", "12")
+    if opts.remainder:
+        os.environ["PAIR_ORDER_GROUP_REMAINDER"] = "1"
     dq.local_rank = 0
 
     processor = AutoProcessor.from_pretrained(MODEL, trust_remote_code=True)
@@ -54,7 +63,7 @@ def main():
         max_pixels=147456,
         min_pixels=12544,
         seed=42,
-        model_seed=43,
+        model_seed=opts.order_seed,
         nuplan_pair_sampling=True,
         nuplan_pair_sampling_mode="disjoint_2va",
         nuplan_pair_sample_count=768000,
@@ -95,6 +104,26 @@ def main():
         raise SystemExit(
             f"FAIL block_scene_p90 {stats['block_scene_p90']:.6f} > 2.0"
         )
+    if opts.remainder:
+        if stats.get("head_untouched") != 384000 or stats.get("tail_grouped") != 384000:
+            raise SystemExit(f"FAIL remainder span: {stats}")
+        os.environ["PAIR_ORDER_MODE"] = "random"
+        raw = dq.LazySupervisedNuplan2VAROSSDataset(
+            tokenizer=tokenizer,
+            data_args=args,
+            dataset_role="train",
+            shared_data=None,
+        )
+        os.environ["PAIR_ORDER_MODE"] = "grouped"
+        if not np.array_equal(raw.pair_indices[:384000], dataset.pair_indices[:384000]):
+            raise SystemExit("FAIL head order changed under remainder grouping")
+        if not np.array_equal(
+            np.sort(raw.pair_indices[384000:]), np.sort(dataset.pair_indices[384000:])
+        ):
+            raise SystemExit("FAIL tail set changed under remainder grouping")
+        if len(set(dataset.pair_indices.tolist())) != 768000:
+            raise SystemExit("FAIL pool coverage is not 768000 unique windows")
+        print("PASS remainder: head unchanged, tail set preserved, full coverage")
     if dataset.num_duplicate_va_pairs != 0:
         raise SystemExit(
             f"FAIL duplicate VA pairs: {dataset.num_duplicate_va_pairs}"
