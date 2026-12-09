@@ -22,26 +22,26 @@ EMA_ALPHA = 0.99
 SEED_COLORS = {"42": "tab:blue", "43": "tab:red", "44": "tab:green"}
 
 
-def read_losses(name: str) -> list[float]:
+def read_losses(name: str, expect: int | None = 8000) -> list[float]:
     text = (LOG_DIR / name).read_text(errors="ignore")
     values = [
         float(value)
         for value in re.findall(r"\{'loss':\s*([0-9.eE+-]+),", text)
     ]
-    if len(values) != 8000:
-        raise ValueError(f"{name}: expected 8000 loss points, found {len(values)}")
+    if expect is not None and len(values) != expect:
+        raise ValueError(f"{name}: expected {expect} loss points, found {len(values)}")
     return values
 
 
-def read_validation_losses(name: str) -> list[float]:
+def read_validation_losses(name: str, expect: int | None = 16) -> list[float]:
     text = (LOG_DIR / name).read_text(errors="ignore")
     values = [
         float(value)
         for value in re.findall(r"'eval_loss':\s*([0-9.eE+-]+)", text)
     ]
-    if len(values) != 16:
+    if expect is not None and len(values) != expect:
         raise ValueError(
-            f"{name}: expected 16 validation points, found {len(values)}"
+            f"{name}: expected {expect} validation points, found {len(values)}"
         )
     return values
 
@@ -55,37 +55,92 @@ def ema(values: list[float], alpha: float = EMA_ALPHA) -> list[float]:
     return smoothed
 
 
-def load_arm(label: str, color: str, log_name: str) -> tuple:
-    values = read_losses(log_name)
+def load_arm(label: str, color: str, log_name: str, expect: int | None = 8000) -> tuple:
+    values = read_losses(log_name, expect)
     steps = list(range(1, len(values) + 1))
     return label, color, steps, values, ema(values)
 
 
-def plot_disjoint_with_validation() -> Path:
+def plot_holdout_seed_pairs(
+    *,
+    title: str,
+    cts_template: str,
+    bf16_template: str,
+    out_name: str,
+    expect_train: int | None = None,
+    expect_val: int | None = None,
+) -> Path:
+    """One subfigure per seed: the CTS arm against its same-seed BF16 twin."""
+    PRECISION = (("cts", "CTS-196", "tab:green", cts_template),
+                 ("bf16", "BF16", "tab:gray", bf16_template))
+
+    fig, axes = plt.subplots(2, 3, figsize=(19.5, 8.8), sharex=True)
+    fig.patch.set_facecolor("white")
+    fig.suptitle(title, fontsize=15)
+
+    for col, seed in enumerate(("42", "43", "44")):
+        ax_train, ax_val = axes[0][col], axes[1][col]
+        ends = {}
+        for _key, label, color, template in PRECISION:
+            name = template.format(seed=seed)
+            _l, _c, steps, values, smoothed = load_arm(label, color, name, expect_train)
+            ax_train.plot(steps, values, color=color, linewidth=0.5, alpha=0.14)
+            ax_train.plot(steps, smoothed, color=color, linewidth=1.7, label=label)
+            ev = read_validation_losses(name, expect_val)
+            esteps = [500 * (i + 1) for i in range(len(ev))]
+            ax_val.plot(esteps, ev, color=color, linewidth=1.7, linestyle="--",
+                        marker="o", markersize=3.5, label=label)
+            ends[label] = (len(values), ev[-1], ev)
+            print(f"seed {seed} {label:8s}: train {len(values)} steps, "
+                  f"val end {ev[-1]:.4f} @{esteps[-1]:,}")
+
+        n = min(v[0] for v in ends.values())
+        n_val = min(len(v[2]) for v in ends.values())
+        d = ends["CTS-196"][2][n_val - 1] - ends["BF16"][2][n_val - 1]
+        ax_train.set_title(f"seed {seed}/{seed}", fontsize=12)
+        ax_val.set_title(
+            f"Δ val @{500 * n_val:,}: {d:+.4f} nats "
+            f"({d / ends['BF16'][2][n_val - 1]:+.1%})", fontsize=11)
+        for ax in (ax_train, ax_val):
+            ax.axvline(4000, color="#999", linewidth=0.8, linestyle=(0, (2, 3)))
+            if n < 8000:
+                ax.axvline(n, color="#bbb", linewidth=0.8, linestyle=":")
+            ax.grid(True, color="#d0d0d0", linewidth=0.6, alpha=0.7)
+            ax.legend(loc="upper right", frameon=False, fontsize=9)
+        ax_train.set_yscale("log")
+        ax_val.set_xlabel("step")
+        ax_train.set_ylabel("total training loss")
+        ax_val.set_ylabel("holdout validation loss")
+
+    fig.tight_layout(rect=(0, 0, 1, 0.92))
+    path = OUT_DIR / out_name
+    fig.savefig(path, dpi=200, facecolor="white", bbox_inches="tight")
+    plt.close(fig)
+    return path
+
+
+def plot_disjoint_with_validation(
+    *,
+    title: str,
+    log_template: str = "disjoint_s{seed}.log",
+    out_name: str = "disjoint-2va-loss-trajectories.png",
+    expect_train: int | None = 8000,
+    expect_val: int | None = 16,
+) -> Path:
+    logs = {seed: log_template.format(seed=seed) for seed in ("42", "43", "44")}
     arms = [
-        load_arm(f"seed {seed}", SEED_COLORS[seed], f"disjoint_s{seed}.log")
+        load_arm(f"seed {seed}", SEED_COLORS[seed], logs[seed], expect_train)
         for seed in ("42", "43", "44")
     ]
-    validation = [
-        (
-            f"seed {seed}",
-            SEED_COLORS[seed],
-            list(range(500, 8001, 500)),
-            read_validation_losses(f"disjoint_s{seed}.log"),
-        )
-        for seed in ("42", "43", "44")
-    ]
+    validation = []
+    for seed in ("42", "43", "44"):
+        values = read_validation_losses(logs[seed], expect_val)
+        steps = [500 * (i + 1) for i in range(len(values))]
+        validation.append((f"seed {seed}", SEED_COLORS[seed], steps, values))
 
     fig, axes = plt.subplots(2, 2, figsize=(15, 10))
     fig.patch.set_facecolor("white")
-    fig.suptitle(
-        (
-            "BF16 NuPlan loss trajectories · disjoint 2VA matching · "
-            "8,000 steps · seeds 42 / 43 / 44\n"
-            "Training loss versus 4,096-window holdout validation loss"
-        ),
-        fontsize=15,
-    )
+    fig.suptitle(title, fontsize=15)
     ax_train, ax_validation, ax_zoom, ax_compare = axes.flat
 
     for label, color, steps, values, smoothed in arms:
@@ -166,7 +221,7 @@ def plot_disjoint_with_validation() -> Path:
         ax.set_ylabel("loss")
 
     fig.tight_layout(rect=(0, 0, 1, 0.94))
-    path = OUT_DIR / "disjoint-2va-loss-trajectories.png"
+    path = OUT_DIR / out_name
     fig.savefig(path, dpi=200, facecolor="white", bbox_inches="tight")
     plt.close(fig)
     return path
@@ -230,7 +285,25 @@ def plot_family(title: str, prefix: str, out_name: str) -> Path:
 
 def main() -> None:
     paths = [
-        plot_disjoint_with_validation(),
+        plot_disjoint_with_validation(
+            title=(
+                "BF16 NuPlan loss trajectories · disjoint 2VA matching · "
+                "8,000 steps · seeds 42 / 43 / 44\n"
+                "Training loss versus 4,096-window holdout validation loss"
+            ),
+        ),
+        plot_disjoint_with_validation(
+            title=(
+                "CTS-196 HiF8 NuPlan holdout arms · disjoint 2VA matching · "
+                "seeds 42 / 43 / 44\n"
+                "Same 4,096-window holdout as the 11-28 BF16 arms; "
+                "seed 42 still training, curves stop at its last step"
+            ),
+            log_template="cts_holdout_s{seed}.log",
+            out_name="disjoint-2va-loss-trajectories-cts-holdout.png",
+            expect_train=None,
+            expect_val=None,
+        ),
         plot_family(
             (
                 "BF16 NuPlan loss trajectories · pair sampling · "
