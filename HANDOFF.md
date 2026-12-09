@@ -3868,3 +3868,230 @@ at launch (same uncommitted edits as 12-03, no md5 pinned).
 Sources: `train.log` and `checkpoint-4000/trainer_state.json` in each run dir above; node logs
 `/mnt/sfs_turbo/lmc/ops_bf16_offdiag_20261208/{a53,a54}.log` (CST) and per-arm `<tag>.out`;
 12-03 diagonals from `runs/bf16mb12_20261203/`; 12-02 CTS grid from the 11-30/12-01 section.
+
+## 2026-12-08/09 — grouped6 eight-arm training and zero-shot eval matrix
+
+This run used all four reserved nodes from **2026-12-09 00:00 CST**. All eight training arms
+completed, all four training chains reached `chain complete`, and **all 20 zero-shot evals are
+scored** — the 18 tags queued by `run_grouped6_node.sh` plus two CTS-grouped tags that were
+missed by that queue and run separately at 13:00 on a54 (see **Late evals** below). Together with
+the four s43 evals from 2026-12-08 this completes the 6-seed × 2-precision × 2-ordering matrix,
+24/24 cells.
+
+### Recipe
+
+- Qwen3-VL-2B, disjoint-2VA pair sampling, `DATA_SEED=42`, 768,000-window pinned budget.
+- `BS=12`, `GA=1`, `STEPS=8000`, `STOP_AT_STEP=4000`, so each arm uses the first half of the
+  common 8k cosine schedule.
+- `PAIR_ORDER_MODE=grouped`, first 384,000 windows scene-blocked at 12 windows, at most two
+  scenes per block; the remaining 384,000 windows retain the reference order.
+- Five BF16 arms and three CTS-196 arms. CTS uses 196 quantised Linears, three probe layers
+  (0/14/27), and eight rank probe CSVs.
+- Every training arm passed `TRAIN_EXIT=0`, `samples=768000`, `checkpoint-4000`,
+  `"global_step": 4000`, and a non-empty `rng_state_0.pth`.
+
+### Training execution matrix
+
+Training root:
+
+```text
+/mnt/sfs_turbo/lmc/runs/grouped6_20261209/
+```
+
+| Node | Init / order seed | Precision | Run dir under training root | Completed (CST) |
+|---|---|---|---|---|
+| a51 | 42 / 42 | CTS-196 | `pt_cts196_mb12_grouped_s42_o42_4000` | 02:49:54 |
+| a51 | 44 / 44 | CTS-196 | `pt_cts196_mb12_grouped_s44_o44_4000` | 05:41:15 |
+| a52 | 45 / 45 | CTS-196 | `pt_cts196_mb12_grouped_s45_o45_4000` | 02:51:04 |
+| a52 | 42 / 42 | BF16 | `pt_bf16_mb12_grouped_s42_o42_4000` | 05:36:40 |
+| a53 | 44 / 44 | BF16 | `pt_bf16_mb12_grouped_s44_o44_4000` | 02:46:37 |
+| a53 | 45 / 45 | BF16 | `pt_bf16_mb12_grouped_s45_o45_4000` | 05:32:02 |
+| a54 | 47 / 47 | BF16 | `pt_bf16_mb12_grouped_s47_o47_4000` | 02:48:14, retry 2 |
+| a54 | 50 / 50 | BF16 | `pt_bf16_mb12_grouped_s50_o50_4000` | 05:33:52 |
+
+The first a54 attempt OOMed at 00:03 because a late tenant process took NPU memory after the
+midnight reclaim. The remaining holder was explicitly killed by PID, the failed output was
+archived by the idempotent queue, and attempt 2 completed normally.
+
+### Eval execution matrix
+
+Eval scripts and logs:
+
+```text
+/mnt/sfs_turbo/lmc/ops_zeroshot4k_20261208/
+/mnt/sfs_turbo/lmc/eval_views/zeroshot4k_20261208/
+/mnt/sfs_turbo/zyc/drivevla-w0-zyc/navsim_workspace/exp/
+```
+
+All rows below ran full NAVSIM navtest (12,146 scenes) and produced a `.DONE` marker. Source paths
+are relative to `/mnt/sfs_turbo/lmc/runs/`.
+
+| Node | Eval tag | Checkpoint source | PDMS |
+|---|---|---|---|
+| a51 | `zs4k_cts196_s42_grouped` | `grouped6_20261209/pt_cts196_mb12_grouped_s42_o42_4000` | 0.473674 |
+| a51 | `zs4k_cts196_s42_ungrouped` | `cts_mb12_20261202/pt_cts196_mb12_ds42_s42_o42` | 0.455784 |
+| a51 | `zs4k_bf16_s42_grouped` | `grouped6_20261209/pt_bf16_mb12_grouped_s42_o42_4000` | 0.469801 |
+| a51 | `zs4k_bf16_s42_ungrouped` | `bf16mb12_20261203/pt_bf16_mb12_2va_20261203_s42_o42` | 0.471651 |
+| a51 | `zs4k_cts196_s44_grouped` | `grouped6_20261209/pt_cts196_mb12_grouped_s44_o44_4000` | 0.482605 |
+| a52 | `zs4k_cts196_s44_ungrouped` | `cts_mb12_20261202/pt_cts196_mb12_ds42_s44_o44` | 0.460078 |
+| a52 | `zs4k_bf16_s44_grouped` | `grouped6_20261209/pt_bf16_mb12_grouped_s44_o44_4000` | 0.484443 |
+| a52 | `zs4k_bf16_s44_ungrouped` | `bf16mb12_20261203/pt_bf16_mb12_2va_20261203_s44_o44` | 0.453262 |
+| a52 | `zs4k_bf16_s47_grouped` | `grouped6_20261209/pt_bf16_mb12_grouped_s47_o47_4000` | 0.476540 |
+| a52 | `zs4k_bf16_s47_ungrouped` | `bf16mb12_20261205/pt_bf16_mb12_2va_20261205_s47_o47` | 0.604486 |
+| a53 | `zs4k_cts196_s45_grouped` | `grouped6_20261209/pt_cts196_mb12_grouped_s45_o45_4000` | 0.479319 |
+| a53 | `zs4k_cts196_s45_ungrouped` | `cts_mb12_20261205/pt_cts196_mb12_ds42_s45_o45` | 0.587423 |
+| a53 | `zs4k_cts196_s47_ungrouped` | `cts_mb12_20261205/pt_cts196_mb12_ds42_s47_o47` | 0.478061 |
+| a53 | `zs4k_bf16_s45_grouped` | `grouped6_20261209/pt_bf16_mb12_grouped_s45_o45_4000` | 0.479619 |
+| a54 | `zs4k_cts196_s50_ungrouped` | `cts_mb12_20261205/pt_cts196_mb12_ds42_s50_o50` | 0.464750 |
+| a54 | `zs4k_bf16_s50_grouped` | `grouped6_20261209/pt_bf16_mb12_grouped_s50_o50_4000` | 0.478609 |
+| a54 | `zs4k_bf16_s50_ungrouped` | `bf16mb12_20261205/pt_bf16_mb12_2va_20261205_s50_o50` | 0.595664 |
+| a54 | `zs4k_bf16_s45_ungrouped` | `bf16mb12_20261205/pt_bf16_mb12_2va_20261205_s45_o45` | 0.590704 |
+| a54 | `zs4k_cts196_s47_grouped` | `grouped_20261208/pt_cts196_mb12_grouped_s47_o47_4000` | 0.471945 |
+| a54 | `zs4k_cts196_s50_grouped` | `grouped_20261208/pt_cts196_mb12_grouped_s50_o50_4000` | 0.478630 |
+
+Over all 20 evals of this batch, grouped mean PDMS is **0.477518** over ten arms and ungrouped mean
+is **0.516186** over ten arms, i.e. −3.87 pd. That contrast is descriptive only: the ungrouped mean
+is dragged down by three arms that land near 59–60 (s45 CTS, s47 and s50 BF16), which is the
+variance effect quantified in the next subsection, not a level shift.
+
+### Grouped vs ungrouped, six seeds (the actual result)
+
+Paired over the same 12,146 windows, PDMS ×100. s43 rows are the 2026-12-08 evals; the rest are
+this batch.
+
+| seed | BF16 ungrp → grpd | dPDMS (t) | CTS‑196 ungrp → grpd | dPDMS (t) |
+|---|---|---:|---|---:|
+| 42 | 47.165 → 46.980 | −0.19 (−0.58) | 45.578 → 47.367 | +1.79 (+5.69) |
+| 43 | 60.506 → 46.890 | **−13.62** (−33.79) | 48.191 → 47.472 | −0.72 (−2.28) |
+| 44 | 45.326 → 48.444 | +3.12 (+9.73) | 46.008 → 48.260 | +2.25 (+7.00) |
+| 45 | 59.070 → 47.962 | **−11.11** (−28.09) | 58.742 → 47.932 | **−10.81** (−27.73) |
+| 47 | 60.449 → 47.654 | **−12.80** (−31.59) | 47.806 → 47.194 | −0.61 (−1.98) |
+| 50 | 59.566 → 47.861 | **−11.71** (−28.57) | 46.475 → 47.863 | +1.39 (+4.46) |
+
+The paired deltas are bimodal and do not read as a level shift. What the matrix shows is a
+**collapse of between-seed variance**:
+
+| set | n | mean | sd | range |
+|---|---:|---:|---:|---|
+| ungrouped, this batch | 10 | 51.619 | **6.45** | 45.33 … 60.45 |
+| grouped, this batch | 10 | 47.752 | **0.44** | 46.98 … 48.44 |
+
+The grouped ten are the eight `grouped6_20261209` arms plus the two late `grouped_20261208` CTS arms
+(s47, s50); same recipe, so they are pooled. Ungrouped ten are seeds 42/44/45/47/50 in both
+precisions.
+
+Ungrouped arms split into two clusters — 45.3–48.2 at seeds 42/44 and 58.7–60.4 at seeds 43/45/47/50 —
+in both precisions. Every grouped arm lands in a 1.5-pd band (46.98–48.44) regardless of seed or
+precision, so the grouped sd is **15× smaller**. The "good seeds 42/44/45 vs bad seeds 43/47/50"
+distinction that motivated this batch exists only in the ungrouped ordering; under grouped ordering
+there is nothing left to separate.
+
+Caveats that bound this: one run per cell (no seed replicate of any arm), zero-shot with the navsim
+action normalizer, 4k of an 8k cosine (LR still high), and the deltas are over 12,146 sliding
+windows (~136 independent NAVSIM scenes, adjacent windows share 11 of 12 future steps), so the
+window-level |t| overstates precision by roughly 1.4×. Do not read the three near-zero deltas as
+"grouping is free" — they are the seeds whose ungrouped run was already in the low cluster.
+
+### Paired CTS − BF16 and loss rel error, all 24 cells
+
+Δ = CTS − BF16 in PDMS, fraction of 1 (CSV units). **rel** = mean over steps 201-4000 of
+`(EMA0.9_CTS − EMA0.9_BF16) / EMA0.9_BF16` on the per-step `{'loss': ...}` series, `E_1 = L_1`;
+positive means the CTS loss is higher. PDMS repeats the eval table so each pair reads in one row.
+
+| seed | kind | grouped BF16 | grouped CTS-196 | Δ | grouped rel % | ungrouped BF16 | ungrouped CTS-196 | Δ | ungrouped rel % |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 42 | good | 0.469801 | 0.473674 | +0.003873 | −0.005 | 0.471651 | 0.455784 | −0.015867 | +0.008 |
+| 43 | bad | 0.468896 | 0.474722 | +0.005826 | +0.033 | 0.605056 | 0.481906 | **−0.123150** | **+3.666** |
+| 44 | good | 0.484443 | 0.482605 | −0.001838 | −0.076 | 0.453262 | 0.460078 | +0.006816 | +0.034 |
+| 45 | good | 0.479619 | 0.479319 | −0.000300 | −0.026 | 0.590704 | 0.587423 | −0.003281 | −0.094 |
+| 47 | bad | 0.476540 | 0.471945 | −0.004595 | +0.102 | 0.604486 | 0.478061 | **−0.126425** | **+3.836** |
+| 50 | bad | 0.478609 | 0.478630 | +0.000021 | +0.096 | 0.595664 | 0.464750 | **−0.130914** | **+3.985** |
+| **mean, 6 seeds** | | **0.476318** | **0.476816** | +0.000498 | | **0.553471** | **0.488000** | −0.065471 | |
+
+- Grouped: |Δ| ≤ 0.006 at all six seeds and |rel| ≤ 0.11 %, the same verdict as the 4k EMA 0.99
+  grid (±0.002 nats). Ungrouped: −0.123 / −0.126 / −0.131 at 43/47/50 with +3.7-4.0 % rel,
+  and |Δ| ≤ 0.016 with |rel| ≤ 0.09 % at 42/44/45. Loss and score locate the penalty on the same
+  three seeds and only in the ungrouped ordering.
+- The rel column tracks Δ, not the level. Grouped 47/50 carry +0.10 / +0.10 % rel against
+  Δ −0.0046 / +0.0000, i.e. the loss gap is still positive but far below the ungrouped 3.7-4.0 %.
+- The grouped/ungrouped level gap (12 arms each, s43 included: 0.476567 vs 0.520735) is not a loss
+  effect: grouped BF16 ends at a lower 4k EMA 0.99 loss than ungrouped at four of six seeds
+  (42, 44, 47, 50) and higher at 43 and 45. It is the 4k zero-shot instability quantified above,
+  so only the paired columns carry a comparison.
+
+Loss curves: `visualizations/loss-trajectories/seed-pairs-s{42,43,44,45,47,50}-bf16-vs-cts196-grouped-ungrouped.png`,
+generated by `build_seed_pairs_grouped_vs_ungrouped.py` in the same directory.
+
+### Late evals (13:00 on a54, 2026-12-09)
+
+`zeroshot4k_prep_eval_views.sh` prepared 22 views but the `EVALS` arrays in
+`run_grouped6_node.sh` queued only 18, so two ready CTS-grouped views were never launched. Both
+were armed at 13:00 on a54 from the 2026-12-08 checkpoints and completed before the jump-host
+outage:
+
+| Eval tag | Checkpoint source under `/mnt/sfs_turbo/lmc/runs/` | PDMS | Finished |
+|---|---|---|---|
+| `zs4k_cts196_s47_grouped` | `grouped_20261208/pt_cts196_mb12_grouped_s47_o47_4000` | 0.471945 | 13:23:39 |
+| `zs4k_cts196_s50_grouped` | `grouped_20261208/pt_cts196_mb12_grouped_s50_o50_4000` | 0.478630 | 13:50:56 |
+
+Runner: `ops_zeroshot4k_20261208/arm_two_cts_evals_a54.sh` in tmux `twocts-a54` — gate 13:00, then
+a 15-minute grace before any PID reclaim. a54 was free at the gate (the tenant that had held it at
+12:51 released by 12:56), so no process was killed. At 13:54 the jump host `ecs-gy` rebooted and
+took every reverse tunnel with it, which made the nodes unreachable for ~12 minutes; both evals had
+already finished and their `.DONE` markers were intact when access returned at 14:06.
+
+### Sampler fix required by seed 44
+
+The first arm of the batch (a52 BF16 s44) failed three times in three minutes with
+`RuntimeError: grouped-order could not repair a small-tail remainder`, raised on all eight ranks
+before any step. It is deterministic in the data path and precision-independent, so it would have
+hit CTS s44 identically.
+
+Cause: the tail packer repairs a dead-end by borrowing a complete block from another scene, but its
+donor search only inspected scenes already in the tail heap. A scene whose tail is `0` never enters
+that heap, so its spare complete blocks were invisible and the packer declared failure while
+hundreds of borrowable blocks existed.
+
+Fix (`reference/Qwen2.5-VL/qwen-vl-finetune/qwenvl/dataset/data_qwen_vla.py`,
+`_scene_grouped_pair_order`): fall back to the most block-rich scene regardless of heap membership
+(rank-tiebroken for determinism) and, when that donor is not in the heap, push it back with one
+full block of tail mass so the normal split path consumes it. Nothing else changes, so seeds that
+already worked are byte-identical.
+
+Verified CPU-only with `tools/zyc/validate_grouped_order.py --order-seed N` on the real 768k prefix:
+
+| order seed | pure | mean scenes/block | max | set_equal |
+|---|---:|---:|---:|---|
+| 42 | 0.7049 | 1.295 | 2 | ✔ |
+| 43 | 0.7028 | 1.297 | 2 | ✔ |
+| 44 | 0.7062 | 1.294 | 2 | ✔ |
+| 45 | 0.7003 | 1.300 | 2 | ✔ |
+| 47 | 0.7008 | 1.299 | 2 | ✔ |
+| 50 | 0.7032 | 1.297 | 2 | ✔ |
+
+All six pass with `max=2` scenes per block, zero duplicate VA pairs and `sorted(grouped) ==
+sorted(reference)`. The fix is applied on the box checkout and mirrored in the local tree
+(md5 `bc2035211286e8f5dadd3cd65dfef1e3` both sides) but **is not committed**.
+
+### Operations and verification
+
+- Primary scripts:
+  `/mnt/sfs_turbo/lmc/ops_grouped6_20261209/queue_grouped6_20261209.sh`,
+  `run_grouped6_node.sh`, `zeroshot4k_prep_eval_views.sh`, and `grouped6_watchdog.sh`.
+- Node training/eval logs: `ops_grouped6_20261209/{a51,a52,a53,a54}.{queue,chain,monitor}.log`
+  plus per-arm `<tag>.out`.
+- The watchdog checked status every 30 minutes and, after midnight, reclaimed non-project NPU
+  holder PIDs every minute while preserving the node's `zyc-w0` container cgroup.
+- A CTS probe validation initially failed only because the queue launched
+  `tools/zyc/validate_grouped_probe.py` from `/root`. Independent validation passed on every
+  affected CTS run, and `/root/tools -> /mnt/sfs_turbo/lmc/DriveVLA-W0/tools` was installed on
+  all four nodes for the remaining CTS transition.
+- Eval-view preparation initially logged `PREP: FAILED` because nodes raced a51's still-finalizing
+  CTS s44 checkpoint. All 22 prepared views were subsequently ready and all 20 evals ran.
+- Exactly 20/20 eval tags of this batch have `scenes=12146` and `.DONE`; no training or eval
+  `NEEDS_ATTENTION` markers remain. Adding the four s43 cells from 2026-12-08, the 6-seed ×
+  2-precision × 2-ordering matrix is complete at 24/24.
+- Access outage, 2026-12-09 13:54–14:06: `ecs-gy` rebooted and every reverse tunnel into it died
+  (a51 is `127.0.0.1:23680` on that host), so all nodes were unreachable. Training and evals live
+  in tmux on the nodes and were unaffected; both late evals finished before the reboot.
+- Final SFS headroom after evaluation: **1.9 TB**.
