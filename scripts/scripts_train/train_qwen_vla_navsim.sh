@@ -39,6 +39,9 @@ EXP_NAME="navsim"
 
 NGPUS=8
 MASTER_PORT=23458
+NNODES="${NNODES:-1}"
+NODE_RANK="${NODE_RANK:-0}"
+MASTER_ADDR="${MASTER_ADDR:-127.0.0.1}"
 BATCH_SIZE=24
 GRAD_ACCUM=1
 NUM_WORKERS=24
@@ -399,9 +402,9 @@ echo ""
 # ============================================================
 torchrun \
   --nproc_per_node="$NGPUS" \
-  --nnodes=1 \
-  --node_rank=0 \
-  --master_addr=127.0.0.1 \
+  --nnodes="$NNODES" \
+  --node_rank="$NODE_RANK" \
+  --master_addr="$MASTER_ADDR" \
   --master_port="$MASTER_PORT" \
   "$ROOT/utils/train_qwen_vla.py" \
     --model_name_or_path "$MODEL_NAME_OR_PATH" \

@@ -113,3 +113,37 @@ The final image was validated on eight NPUs with one real ROSS optimizer step:
 2,500 image tokens, 489 prompt/action/template tokens, 46.0 GB peak HBM, and
 4.62 s for the first step. The run reported `action_loss=15.2150`,
 `ross_loss=0.8012`, and total `loss=16.6459`.
+
+## Multi-node run
+
+`run-multinode.sh` starts the same image on N 8-NPU hosts as one torchrun job.
+`NODES` is a space-separated list of `host=ip` or bare `ip` entries; the first
+entry is rank 0 and the torchrun master, and each entry's ip is the address the
+other nodes dial (also exported as `HCCL_IF_IP`). Checkpoint paths must be
+visible on every host at the same path (the shared `/mnt/sfs_turbo` mount
+satisfies this).
+
+```bash
+# two nodes
+NODES="10.0.16.75 10.0.16.12" STEPS=50 ./run-multinode.sh start
+
+# eight nodes, rank order = list order
+NODES="10.0.16.75 10.0.16.12 10.0.16.231 10.0.16.118 ..." \
+  ./run-multinode.sh start
+
+./run-multinode.sh logs   # follow rank 0
+./run-multinode.sh stop
+```
+
+`host=ip` entries are for hosts whose ssh name differs from the ip, e.g.
+`NODES="node0=10.0.16.75 node1=10.0.16.12"`.
+
+The script sets `NNODES` (derived from the list), `NODE_RANK`, `MASTER_ADDR`,
+`MASTER_PORT` and `HCCL_IF_IP` per node; `NNODES`/`NODE_RANK`/`MASTER_ADDR` are
+read by `train_qwen_vla_navsim.sh`, whose defaults keep the single-node
+behaviour. `TRAIN_SCRIPT=<host path>` mounts a host copy of the launcher over
+the in-image one, so a script change can be tested without rebuilding the image.
+
+One of the tested hosts only exposed its NPUs to privileged containers, so the
+script runs `--privileged=true` on every node.
+
