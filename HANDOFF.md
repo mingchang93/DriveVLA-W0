@@ -4095,3 +4095,72 @@ sorted(reference)`. The fix is applied on the box checkout and mirrored in the l
   (a51 is `127.0.0.1:23680` on that host), so all nodes were unreachable. Training and evals live
   in tmux on the nodes and were unaffected; both late evals finished before the reboot.
 - Final SFS headroom after evaluation: **1.9 TB**.
+
+## 2026-12-10 — grouped-order 8k resume and zero-shot eval (s42/s43)
+
+Completed the grouped-order s42/s43 8k resumes and their full NAVSIM evaluations on the reserved
+a51/a52 window. All four training arms reached `TRAIN_EXIT=0`, `samples=768000`, and
+`checkpoint-8000`; all four evaluations scored all **12,146** navtest scenarios. Final eval
+completed at **08:49:02 CST**, before the 09:00 deadline.
+
+### Queue and scores
+
+| Node | Arm | Run directory under `/mnt/sfs_turbo/lmc/runs/` | Training finished | PDMS |
+|---|---|---|---:|---:|
+| a51 | CTS-196 s42/o42 | `grouped6_20261209/pt_cts196_mb12_grouped_s42_o42_4000` | 03:59 | **0.4814751** |
+| a52 | CTS-196 s43/o43 | `grouped_20261208/pt_cts196_mb12_grouped_s43_o43_4000` | 03:57 | **0.4750153** |
+| a51 | BF16 s42/o42 | `grouped6_20261209/pt_bf16_mb12_grouped_s42_o42_4000` | 08:03 | **0.4768598** |
+| a52 | BF16 s43/o43 | `grouped_20261208/pt_bf16_mb12_grouped_s43_o43_4000` | 08:07 | **0.4773862** |
+
+Run-directory audit (**4/4**; exact absolute paths):
+
+```text
+a51 CTS : /mnt/sfs_turbo/lmc/runs/grouped6_20261209/pt_cts196_mb12_grouped_s42_o42_4000
+a52 CTS : /mnt/sfs_turbo/lmc/runs/grouped_20261208/pt_cts196_mb12_grouped_s43_o43_4000
+a51 BF16: /mnt/sfs_turbo/lmc/runs/grouped6_20261209/pt_bf16_mb12_grouped_s42_o42_4000
+a52 BF16: /mnt/sfs_turbo/lmc/runs/grouped_20261208/pt_bf16_mb12_grouped_s43_o43_4000
+```
+
+These are the complete set of four training run directories for this batch. The 4k-to-8k resume
+kept writing into the existing run directory, so checkpoint-4000 and checkpoint-8000 are both
+inside each path above.
+
+Each arm resumed from its existing checkpoint-4000 on the original 8k cosine schedule and pinned
+768,000-pair budget. Training and evaluation completed for CTS by 05:16 and BF16 by 08:49.
+
+Evaluation output and score CSVs:
+
+```text
+a51 CTS JSON:
+  /mnt/sfs_turbo/zyc/drivevla-w0-zyc/navsim_workspace/eval_zs8k_cts_s42_full/json_output
+a51 CTS CSV:
+  /mnt/sfs_turbo/zyc/drivevla-w0-zyc/navsim_workspace/exp/eval_zs8k_cts_s42_full/2026.12.09.21.05.55/2026.12.09.21.11.00.csv
+a52 CTS JSON:
+  /mnt/sfs_turbo/zyc/drivevla-w0-zyc/navsim_workspace/eval_zs8k_cts_s43_full/json_output
+a52 CTS CSV:
+  /mnt/sfs_turbo/zyc/drivevla-w0-zyc/navsim_workspace/exp/eval_zs8k_cts_s43_full/2026.12.09.21.11.30/2026.12.09.21.16.43.csv
+a51 BF16 JSON:
+  /mnt/sfs_turbo/zyc/drivevla-w0-zyc/navsim_workspace/eval_zs8k_bf16_s42_full/json_output
+a51 BF16 CSV:
+  /mnt/sfs_turbo/zyc/drivevla-w0-zyc/navsim_workspace/exp/eval_zs8k_bf16_s42_full/2026.12.10.00.20.31/2026.12.10.00.25.36.csv
+a52 BF16 JSON:
+  /mnt/sfs_turbo/zyc/drivevla-w0-zyc/navsim_workspace/eval_zs8k_bf16_s43_full/json_output
+a52 BF16 CSV:
+  /mnt/sfs_turbo/zyc/drivevla-w0-zyc/navsim_workspace/exp/eval_zs8k_bf16_s43_full/2026.12.10.00.43.49/2026.12.10.00.48.57.csv
+```
+
+### Recovery and automation
+
+- Initial CTS starts at 00:30 failed on VLLM/NPU contention: a51 with an AICPU/HCCL error and a52
+  with NPU OOM. A second start at 00:35 advanced but was externally preempted at 00:38 by a
+  control SSH from 10.0.16.12, which sent SIGKILL to all eight ranks on both nodes.
+- `tools/zyc/watchdog_resume_8k_20261210.sh` relaunched the queue from the newest valid checkpoint
+  after unexpected exits. `tools/zyc/guard_foreign_vllm_20261210.sh` prevented respawned foreign
+  VLLM holders from reclaiming the reserved cards. Both guards expired at 09:00.
+- `tools/zyc/eval_ckpt.sh` now hydrates processor metadata missing from intermediate HF
+  checkpoints, reuses complete 12,146-action inference output, flushes before PDMS, and emits
+  `EVALDONE` only after successful scoring.
+- `tools/zyc/queue_resume_8k_eval_20261209.sh` now detects scores in the authoritative NAVSIM
+  `exp/eval_*` directory and no longer records `QUEUE_COMPLETE` when an arm was merely skipped.
+  The BF16-time gate was adjusted from the over-conservative 250 minutes to 175 minutes using the
+  observed runtime.

@@ -25,8 +25,8 @@ TARGET_AT=${TARGET_AT:-2026-12-10T00:30}
 WINDOW_END=${WINDOW_END:-2026-12-10T09:00}
 RECLAIM=${RECLAIM:-1}
 OWN_RUNS=/mnt/sfs_turbo/lmc/runs
-TRAIN_BUDGET_MIN=${TRAIN_BUDGET_MIN:-250}
-EVAL_BUDGET_MIN=${EVAL_BUDGET_MIN:-55}
+TRAIN_BUDGET_MIN=${TRAIN_BUDGET_MIN:-175}
+EVAL_BUDGET_MIN=${EVAL_BUDGET_MIN:-30}
 
 ROOT=/mnt/sfs_turbo/lmc/DriveVLA-W0
 OPS=/mnt/sfs_turbo/lmc/ops_grouped_resume_20261209
@@ -244,14 +244,15 @@ run_arm() {
 }
 
 run_eval() {
-  local kind=$1 seed=$2 tag ckpt evtag left n
+  local kind=$1 seed=$2 tag ckpt evtag left n csv
   tag="${kind}_s${seed}"
   evtag="zs8k_${kind}_s${seed}"
   ckpt=$(arm_dir "$kind" "$seed")/checkpoint-8000
   STAGE="eval_$tag"
 
-  if [ -f "$(ls -d "$W/navsim_workspace/eval_${evtag}_full"/*/*.csv 2>/dev/null | tail -1)" ] &&
-     grep -aq "EVALDONE_${evtag}_full" "$OPS/eval_${evtag}.log" 2>/dev/null; then
+  csv=$(find "$W/navsim_workspace/exp/eval_${evtag}_full" \
+    -type f -name "*.csv" 2>/dev/null | sort | tail -1)
+  if [ -n "$csv" ]; then
     say "$evtag already scored; skipping"
     return 0
   fi
@@ -271,22 +272,30 @@ run_eval() {
   docker exec -w "$ROOT" "$CONTAINER" \
     bash tools/zyc/eval_ckpt.sh "$ckpt" "$evtag" full 8 \
     >"$OPS/eval_${evtag}.log" 2>&1
-  grep -aq "EVALDONE_${evtag}_full" "$OPS/eval_${evtag}.log" ||
-    die "$evtag did not report EVALDONE"
-  local csv
-  csv=$(ls -d "$W/navsim_workspace/eval_${evtag}_full"/*/*.csv 2>/dev/null | tail -1)
+  csv=$(find "$W/navsim_workspace/exp/eval_${evtag}_full" \
+    -type f -name "*.csv" 2>/dev/null | sort | tail -1)
   [ -n "$csv" ] || die "$evtag produced no score csv"
   say "$evtag PASS $(tail -1 "$csv" | awk -F, '{printf "PDMS=%s\n", $NF}')"
   return 0
 }
 
 gate
+all_complete=1
 for item in $PLAN; do
   kind=${item%%:*}; seed=${item##*:}
   run_arm "$kind" "$seed"; rc=$?
-  if [ "$rc" -eq 3 ]; then say "window exhausted; stopping before ${kind}_s${seed}"; break; fi
+  if [ "$rc" -eq 3 ]; then
+    all_complete=0
+    say "window exhausted; stopping before ${kind}_s${seed}"
+    break
+  fi
   [ "$rc" -eq 0 ] || die "arm ${kind}_s${seed} failed"
   run_eval "$kind" "$seed" || die "eval ${kind}_s${seed} failed"
 done
-say "QUEUE_COMPLETE node=$NODE plan=$PLAN"
-printf 'node=%s time=%s\n' "$NODE" "$(date '+%F %T %Z')" >"$OPS/${NODE}_QUEUE_COMPLETE"
+if [ "$all_complete" -eq 1 ]; then
+  say "QUEUE_COMPLETE node=$NODE plan=$PLAN"
+  printf 'node=%s time=%s\n' "$NODE" "$(date '+%F %T %Z')" >"$OPS/${NODE}_QUEUE_COMPLETE"
+else
+  say "QUEUE_INCOMPLETE node=$NODE plan=$PLAN"
+  exit 3
+fi

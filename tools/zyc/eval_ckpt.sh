@@ -22,6 +22,18 @@ D=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 W=/mnt/sfs_turbo/zyc/drivevla-w0-zyc
 OUT=$W/navsim_workspace/eval_${TAG}_${MODE}
 
+# HF checkpoint writes include tokenizer/model state but not every processor
+# file. Inference loads through AutoImageProcessor, so hydrate the small config
+# files from the completed run root when evaluating an intermediate checkpoint.
+RUN_DIR=$(dirname "$CKPT")
+for f in preprocessor_config.json video_preprocessor_config.json \
+         chat_template.json configuration.json; do
+  if [ ! -e "$CKPT/$f" ] && [ -f "$RUN_DIR/$f" ]; then
+    cp -p "$RUN_DIR/$f" "$CKPT/$f" &&
+      echo "[eval_ckpt] added missing $f to $(basename "$CKPT")"
+  fi
+done
+
 # Full evals share navsim_workspace/exp and its metric cache across nodes.
 # Serialize them so concurrent chains cannot contaminate each other's PDMS.
 # flock is not propagated across the shared filesystem, so use atomic mkdir.
@@ -38,20 +50,30 @@ if [ "$MODE" = full ]; then
   echo "[eval_ckpt] acquired full-eval lock: $(cat "$LOCKDIR/owner")"
 fi
 
-# 清空再建：PDMS 会读 experiment_path 下所有 json，残file（上一次被 kill 的评测）
-# 会让它读到半截或重复的文件并报 JSONDecodeError。推理会重新产出全部场景，清空无损失。
-rm -rf "$OUT/json_output"
-mkdir -p "$OUT/json_output"
-
 if [ "$MODE" = "mini" ]; then
   PKL=$W/navsim_workspace/mini_eval/mini.pkl
   YAML=$W/navsim_workspace/mini_eval/mini_tokens.yaml
   LOG_NAME=$(cat $W/navsim_workspace/mini_eval/log_name.txt)
   FILTER="train_test_split.scene_filter.log_names=[$LOG_NAME]"
+  EXPECTED_SCENARIOS=0
 else
   PKL=$W/navsim_workspace/navtest_qwen_2va.pkl
   YAML=$W/navsim_workspace/navtest_tokens.yaml
   FILTER=""
+  EXPECTED_SCENARIOS=${EXPECTED_SCENARIOS:-12146}
+fi
+
+# Reuse a complete inference set when PDMS failed during shared-filesystem flush.
+# Otherwise clear and regenerate it so stale partial files cannot contaminate PDMS.
+BASE_JSON=$(find "$OUT/json_output" -maxdepth 1 -type f -name "*.json" \
+  ! -name "*_agent_human_traj_diff.json" 2>/dev/null | wc -l)
+PNG_JSON=$(find "$OUT/json_output" -maxdepth 1 -type f -name "*.png" \
+  2>/dev/null | wc -l)
+if [ "$EXPECTED_SCENARIOS" -gt 0 ] && [ "$BASE_JSON" -eq "$EXPECTED_SCENARIOS" ]; then
+  echo "[eval_ckpt] reusing complete output: $BASE_JSON actions, $PNG_JSON images"
+else
+  rm -rf "$OUT/json_output"
+  mkdir -p "$OUT/json_output"
 fi
 
 cd "$D" || exit 1
@@ -60,31 +82,43 @@ export PYTHONPATH="$D:$D/reference/Qwen2.5-VL/qwen-vl-finetune"
 export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 export HCCL_CONNECT_TIMEOUT=1800
 
-echo "=== [1/2] 推理 $TAG ($MODE, $NP 卡) ==="
-time torchrun --nproc_per_node="$NP" --master_port=$((25300 + RANDOM % 80)) \
-  inference/qwen/inference_action_navsim_vava.py \
-  --qwen_hub "$CKPT" \
-  --output_dir "$OUT/json_output" \
-  --test_data_pkl "$PKL" \
-  --action_tokenizer_path configs/fast \
-  --token_yaml "$YAML" \
-  --norm_stats_path configs/normalizer_navsim_trainval/norm_stats.json \
-  --cur_frame_idx 3 --future_nums 8 --action_dim 3 --model_max_length 1400 \
-  --image_cam_subdir CAM_F0 \
-  --raw_img_root /mnt/sfs_turbo/lmc/navsim_openscene/openscene-v1.1/sensor_blobs/test \
-  --use_previous_actions --bf16 --save_gt
+if [ "$BASE_JSON" -eq "$EXPECTED_SCENARIOS" ] && [ "$EXPECTED_SCENARIOS" -gt 0 ]; then
+  echo "=== [1/2] 推理 $TAG: complete output already present ==="
+else
+  echo "=== [1/2] 推理 $TAG ($MODE, $NP 卡) ==="
+  if ! time torchrun --nproc_per_node="$NP" --master_port=$((25300 + RANDOM % 80)) \
+      inference/qwen/inference_action_navsim_vava.py \
+      --qwen_hub "$CKPT" \
+      --output_dir "$OUT/json_output" \
+      --test_data_pkl "$PKL" \
+      --action_tokenizer_path configs/fast \
+      --token_yaml "$YAML" \
+      --norm_stats_path configs/normalizer_navsim_trainval/norm_stats.json \
+      --cur_frame_idx 3 --future_nums 8 --action_dim 3 --model_max_length 1400 \
+      --image_cam_subdir CAM_F0 \
+      --raw_img_root /mnt/sfs_turbo/lmc/navsim_openscene/openscene-v1.1/sensor_blobs/test \
+      --use_previous_actions --bf16 --save_gt; then
+    echo "[eval_ckpt] inference failed for $TAG"
+    exit 1
+  fi
+fi
 echo "推理产出 $(ls "$OUT/json_output" | wc -l) 个文件"
+sync
+sleep 2
 
 echo "=== [2/2] PDMS $TAG ($MODE) ==="
 source "$D/setenv_zyc.sh"
 CONDA=/mnt/sfs_turbo/zyc/miniconda3/envs/navsim/bin/python
 # 注：日志里会出现 ray 的 "No module named 'acl'" —— 那是它探测 NPU 类型的
 # 良性告警，已被捕获，不影响评分。别把它当失败。
-time $CONDA "$NAVSIM_DEVKIT_ROOT/navsim/planning/script/run_pdm_score.py" \
-  train_test_split=navtest \
-  $FILTER \
-  agent=emu_vla_agent \
-  agent.experiment_path="$OUT/json_output" \
-  experiment_name="eval_${TAG}_${MODE}" \
-  metric_cache_path="$NAVSIM_EXP_ROOT/metric_cache"
+if ! time $CONDA "$NAVSIM_DEVKIT_ROOT/navsim/planning/script/run_pdm_score.py" \
+    train_test_split=navtest \
+    $FILTER \
+    agent=emu_vla_agent \
+    agent.experiment_path="$OUT/json_output" \
+    experiment_name="eval_${TAG}_${MODE}" \
+    metric_cache_path="$NAVSIM_EXP_ROOT/metric_cache"; then
+  echo "[eval_ckpt] PDMS failed for $TAG"
+  exit 1
+fi
 echo "EVALDONE_${TAG}_${MODE}"
