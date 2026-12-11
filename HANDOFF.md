@@ -4164,3 +4164,91 @@ a52 BF16 CSV:
   `exp/eval_*` directory and no longer records `QUEUE_COMPLETE` when an arm was merely skipped.
   The BF16-time gate was adjusted from the over-conservative 250 minutes to 175 minutes using the
   observed runtime.
+
+## 2026-12-11 — NAVSIM SFT from the grouped-8k seed-42 checkpoints, a53/a54 (PASS, 2 cells)
+
+The 12-10 batch left four scored cells at 8k pretrain, all grouped (see that section). The 4k
+matrix has six seeds; the SFT level had **no** mb12 cell at all, so this batch opened that axis
+with seed 42 in both precisions — the arm that had never been carried past zero-shot pretrain
+eval.
+
+### Recipe
+
+- Init: the **run root** of the grouped 8k arm, which is the step-8000 export
+  (`trainer_state.json` `global_step: 8000`, shards written seconds after `checkpoint-8000/`).
+  The `_4000` in the directory name is the creation name, not the step.
+- NAVSIM 2VA SFT: `navsim2va_ross`, `navsim_emu_vla_256_144_trainval_pre_1s.pkl`, 4000 steps,
+  bs 6 x 8 = 48, ga 1, `scripts/sft/zero2.json`, lr 1e-5, warmup 200, cosine, wd 0.001,
+  `GC=False`, seed 42, `deterministic=True`, `remove_dropout=True`.
+- CTS arm: `HIF8=cts`, `HIF8_IGNORE=lm_head`, `HIF8_INTERVAL=200` → log prints
+  `量化 196 个 Linear`. BF16 arm: `HIF8=` off.
+
+### Execution matrix
+
+Paths: `RUNS=/mnt/sfs_turbo/zyc/drivevla-w0-zyc/runs`, `W=/mnt/sfs_turbo/zyc/drivevla-w0-zyc`,
+`OPS=/mnt/sfs_turbo/lmc/ops_sft8k_20261211`. Both ran inside container `zyc-w0`.
+
+| Node | Arm | Init (under `/mnt/sfs_turbo/lmc/runs/`) | SFT window (CST) | SFT output | Eval tag | PDMS |
+|---|---|---|---|---|---|---:|
+| a53 | BF16 s42 | `grouped6_20261209/pt_bf16_mb12_grouped_s42_o42_4000` | 07:23:46 → 09:05:01 | `RUNS/sft8k_bf16_s42` | `sft8k_bf16_s42` | **0.687433** |
+| a54 | CTS‑196 s42 | `grouped6_20261209/pt_cts196_mb12_grouped_s42_o42_4000` | 07:23:39 → 09:06:56 | `RUNS/sft8k_cts196_s42` | `sft8k_cts196_s42` | **0.761083** |
+
+Both: 4000/4000 steps at **1.53 s/step**, `TRAIN_EXIT=0`, export 1569 tensors / 2 shards /
+6.77 GB, 6.4 GB on disk each. Evaluations: 09:05→09:27 and 09:07→09:33, i.e. **22–26 min
+each**, run concurrently on the two nodes with scoring serialized — far below the 42–77 min
+single-node figures from 12-10, so concurrent inference is the faster path whenever two nodes
+are available.
+
+### Results
+
+| Arm | PDMS | vs the 11-29 pretrain→SFT family |
+|---|---:|---|
+| BF16 s42 | 0.687433 | 0.857166 / 0.853750 / 0.852853 at s42/43/44 |
+| CTS‑196 s42 | 0.761083 | 0.857737 / 0.746942 / 0.790734 (168/i10) at s42/43/44 |
+
+CTS is **+7.4 pd above BF16** in this pair, the opposite sign to the 11-29 chain at s42
+(BF16 0.8572 vs HiF8 0.8577, a tie). Two facts bound that reading: n = 1 per cell, and the
+init here is the grouped 8k arm on the mb12 `disjoint_2va` corpus, not the 11-28 holdout
+recipe those 0.85 numbers came from. The absolute level (0.69/0.76 vs 0.85) says the same
+thing from the other side: this init is **not** equivalent to `pt_bf16_holdout_20261128`, so
+the pair is internally comparable but not comparable to the 11-29 chains.
+
+### The 02:00–07:00 window that was lost (a51/a52)
+
+The first attempt was armed on a51/a52 with a 02:00 gate. Both SFTs were killed by their own
+reclaim guard: it preserved processes by `cmdline` containing `sft8k`, but torchrun's worker
+ranks carry generic argv, so it SIGTERM'd our own ranks at 272 steps (a51, 02:11:48) and 909
+steps (a52, 02:27:45). The node script then exited with `NEEDS_ATTENTION` and nothing
+relaunched it for 4.5 h: the 30-minute monitor had been created with the Code Mode automation
+API (fires a prompt into a live session) instead of a T3 scheduled task, and the harness log
+shows no activity at all between 01:00 and 06:00 CST, so no fire occurred inside the failure
+window.
+
+Fix, applied before this batch: the guard now preserves (a) the `zyc-w0` container cgroup,
+(b) any process whose `/proc/<pid>/environ` carries `SFT8K_JOB=1` (set on every launch, so it
+is inherited by all ranks), and (c) `cmdline` containing `sft8k`. Monitoring moved to a T3
+scheduled task plus a host-side watchdog (`OPS/watchdog.sh`, relaunch only when the tmux
+session **and** the queue process are both gone, duplicate-safe). Across this batch the guard
+logged **zero** kills.
+
+### Operations and verification
+
+- Scripts (SFS, not the repo): `OPS/run_sft8k_node.sh` (a54, CTS), `OPS/run_sft8k_a53.sh`
+  (a53, BF16), `OPS/watchdog.sh`, `OPS/STATUS.md`.
+- `zyc-w0` did not exist on a53; it was recreated from the a54 image
+  (`cann:9.2.0-950-openeuler24.03-py3.12`, 13 devices, privileged, host net/ipc, 64 g shm) and
+  verified inside with `torch_npu.npu.device_count() == 8`.
+- Both evals: 12,146 scenes, 36,438 JSON files per arm, score CSV
+  `W/exp/eval_sft8k_<arm>_full/2026.12.11.01.{21,27}.*/2026.12.11.01.{27,32}.*.csv`.
+- A 20-step smoke preceded each arm (BF16 code path, load-test only) and passed in ~2 min;
+  the CTS arm's real log then confirmed the 196-Linear quantisation.
+
+### Not established
+
+- Whether the CTS > BF16 sign at s42 survives a second seed, an s43 cell, or a different init
+  (the 12‑08 grouped cells s43/s47/s50 are still pretrain-eval only).
+- Any statement about the 4k→8k pretrain comparison at the SFT level: only the 8k init was
+  run here, so the second 4k of pretraining is not isolated.
+- The 0.687 BF16 cell is the lowest pretrain→SFT number on record; before quoting the pair
+  against the 11-29 family, confirm both used the same `navtest_qwen_2va.pkl` view set — the
+  eval helper is shared, but that was not re-verified for this batch.
