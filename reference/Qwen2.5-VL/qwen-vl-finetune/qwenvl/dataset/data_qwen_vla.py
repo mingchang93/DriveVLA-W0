@@ -987,11 +987,8 @@ class LazySupervisedNuplan2VAROSSDataset(Dataset):
                 else np.asarray(pair_subset)
             )
             self.pair_indices = pair_subset_np[pair_order.cpu().numpy()]
-            if (
-                self.dataset_role == "train"
-                and os.environ.get("PAIR_ORDER_MODE", "random").strip().lower()
-                == "grouped"
-            ):
+            _order_mode = os.environ.get("PAIR_ORDER_MODE", "random").strip().lower()
+            if self.dataset_role == "train" and _order_mode == "grouped":
                 if os.environ.get("PAIR_ORDER_GROUP_REMAINDER", "0").strip() == "1":
                     self.pair_indices = self._scene_grouped_pair_order_all(
                         self.pair_indices
@@ -1000,6 +997,11 @@ class LazySupervisedNuplan2VAROSSDataset(Dataset):
                     self.pair_indices = self._scene_grouped_pair_order(
                         self.pair_indices
                     )
+            elif self.dataset_role == "train" and _order_mode == "bucket":
+                # Amax-bucketed order: a permutation of a stream prefix, built from a frozen
+                # per-sample amax scan (tools/zyc/build_bucket_order.py). The prefix keeps the
+                # same sample multiset as the reference order, so only batch composition changes.
+                self.pair_indices = self._bucket_pair_order(self.pair_indices)
             self.pair_set_sha256 = hashlib.sha256(
                 np.sort(self.pair_indices).tobytes()
             ).hexdigest()
@@ -1065,6 +1067,48 @@ class LazySupervisedNuplan2VAROSSDataset(Dataset):
 
     def __len__(self):
         return self.num_pair_samples if self.pair_sampling else len(self.data)
+
+    def _bucket_pair_order(self, pair_indices):
+        """Reorder a stream prefix by the frozen per-sample amax key.
+
+        ``PAIR_ORDER_BUCKET_FILE`` holds a permutation of ``[0, prefix)`` built by
+        ``tools/zyc/build_bucket_order.py``: samples are grouped into batches of
+        ``PAIR_ORDER_BUCKET_BS`` with near-identical amax, while each batch draws from as
+        many distinct stream-position bands as the local key window allows. The rest of
+        ``pair_indices`` (the part a short arm never reaches) is left untouched, so the
+        prefix keeps exactly the multiset the reference order had.
+        """
+        path = os.environ.get("PAIR_ORDER_BUCKET_FILE", "").strip()
+        if not path:
+            raise RuntimeError("PAIR_ORDER_MODE=bucket needs PAIR_ORDER_BUCKET_FILE")
+        block = int(os.environ.get("PAIR_ORDER_BUCKET_BS", "12"))
+        order = np.load(path)
+        if order.ndim != 1 or order.size == 0:
+            raise RuntimeError(f"bucket order must be 1-D, got shape {order.shape}")
+        if order.size > pair_indices.size:
+            raise RuntimeError(
+                f"bucket order length {order.size} exceeds pair count {pair_indices.size}"
+            )
+        if order.size % block:
+            raise RuntimeError(
+                f"bucket order length {order.size} is not a multiple of {block}"
+            )
+        if not np.array_equal(np.sort(order), np.arange(order.size)):
+            raise RuntimeError("bucket order is not a permutation of its prefix")
+        reordered = pair_indices.copy()
+        reordered[: order.size] = pair_indices[order]
+        if not np.array_equal(np.sort(reordered[: order.size]),
+                              np.sort(pair_indices[: order.size])):
+            raise RuntimeError("bucket order changed the selected window set")
+        self.bucket_order_stats = {
+            "file": path,
+            "prefix": int(order.size),
+            "batch": block,
+        }
+        if os.environ.get("RANK", "0") in ("0", "-1"):
+            print("[BucketOrder] prefix=%d batch=%d file=%s"
+                  % (order.size, block, path))
+        return reordered
 
     def _scene_grouped_pair_order(self, pair_indices):
         """Reorder the training prefix into scene-local 12-window blocks.
