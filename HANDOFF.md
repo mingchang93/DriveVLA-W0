@@ -4253,7 +4253,7 @@ logged **zero** kills.
   against the 11-29 family, confirm both used the same `navtest_qwen_2va.pkl` view set — the
   eval helper is shared, but that was not re-verified for this batch.
 
-## 2026-12-12/13 — amax-key bucketing: measurement, order construction, three runs
+## 2026-12-12/13 — amax-key bucketing: measurement, order construction, five runs
 
 Scene-grouped ordering (12-window blocks) collapsed the CTS/BF16 divergence but cost a whole score
 basin on seed 43 (46.890 vs 60.506 at 4k). This batch replaces the proxy — "batches that share a
@@ -4387,14 +4387,15 @@ The 12-13 pair cannot separate the two explanations for the −11 pd (`ordering 
 batches`), because every bucket arm contains both. The ladder below isolates them one knob at a time,
 holding the seed (s43/o43), the 8k schedule, the sample multiset and the stratification fixed.
 
-**Running: band width.** Widening the key band keeps the scale far tighter than random while halving
-the dead-step fraction.
+**Band width (finished 12-13).** Widening the key band keeps the scale far tighter than random while
+halving the dead-step fraction. The result is non-monotone: band 2 lifts BF16 to 0.6387, band 4 drops
+it to 0.4850 at the same 9.0 % all-low; see §9 for the run table.
 
 | composition | within-batch key spread | all-low batches | PDMS | EMA 0.99 |
 |---|---:|---:|---:|---:|
 | bucket, band 0.001 (degenerate) | 0.001 | 17.7 % | 0.514406 | 1.3129 |
-| **bucket, band 2** (a52) | **1.78** | **9.0 %** | *running* | *running* |
-| **bucket, band 4** (a54) | **2.79** | **9.0 %** | *running* | *running* |
+| **bucket, band 2** (a52) | **1.78** | **9.0 %** | **0.638697** | **1.2147** |
+| **bucket, band 4** (a54) | **2.79** | **9.0 %** | **0.484959** | **1.3709** |
 | random mixing | 6.81 | 0 % | 0.627171 | 1.2601 |
 
 Orders: `X/order_band{2,4}_8k_s43.npy`, built with `build_bucket_order.py --band N`, gate 12-13
@@ -4424,3 +4425,114 @@ reach GitHub), `tools/zyc/{build_bucket_order,validate_bucket_order,reindex_keys
 because the 240-sample fill window always sat inside 0.001 binades, and the first interleave dropped
 samples so the order was not a permutation — both are fixed and the validator (`OK`) is the gate.
 
+
+### 8. Tier 2 — the 4k pair at s42/o42 (2026-12-13, a51 CTS + a53 BF16)
+
+This settles item 2 of the ladder in §7 (bucketing on a seed without a basin), and its result is the
+opposite of what that row expected: bucketing is not level-neutral at s42 either.
+
+The s43 runs could not separate "bucketing costs the level" from "bucketing removes one basin".
+s42/o42 has no basin (ungrouped 0.471651 BF16 / 0.455784 CTS), so the same treatment was repeated
+there. Same order file (`X/order_bucket_4k_strat.npy`, built on the s42 stream: 32,000 batches,
+within-batch key range 0.001, 9.3 % all-low versus 17.7 % on the s43 stream), 4,000 of 8,000 steps,
+base init, mb12 gbs96, `disjoint_2va`, `DATA_SEED=42`, `SEED=42`, `ORDER_SEED=42`.
+
+| Arm | Run directory | Node | Window (CST) | Eval tag |
+|---|---|---|---|---|
+| CTS-196 s42/o42, 4k | `RUNS/bucket_s42_20261213/pt_cts196_mb12_bucket_s42_o42` | a51 | 08:20:19 → export 11:07:25, eval done 11:51:17 | `zs4k_cts196_s42_bucket` |
+| BF16 s42/o42, 4k | `RUNS/bucket_s42_20261213/pt_bf16_mb12_bucket_s42_o42` | a53 | 08:20:25 → export 11:06:17, eval done 11:28:54 | `zs4k_bf16_s42_bucket` |
+
+Launcher: `OPS/run_bucket_4k.sh`; logs `OPS/bucket4k_{cts,bf16}.log`.
+
+**Results, all four bucket cells against their ungrouped references:**
+
+| seed | arm | ungrouped PDMS | bucket PDMS | Δ | ungrouped EMA | bucket EMA | Δ loss |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 42 | BF16 | 0.471651 | **0.596434** | **+12.48 pd** | 1.5014 | 1.3530 | **−0.148** |
+| 42 | CTS-196 | 0.455784 | 0.458600 | +0.28 pd | 1.5012 | 1.4409 | −0.060 |
+| 43 | BF16 | 0.627171 | 0.514406 | **−11.28 pd** | 1.2601 | 1.3129 | +0.053 |
+| 43 | CTS-196 | 0.484876 | 0.504180 | +1.93 pd | 1.4083 | 1.3051 | −0.103 |
+
+**The same treatment lifts s42 BF16 by 12.5 pd and drops s43 BF16 by 11.3 pd**, and the loss moves
+with the score in every cell. What separates the two precisions is their spread, not their mean:
+
+| arm | four cells | range |
+|---|---|---:|
+| CTS-196 | 0.4558 / 0.4586 / 0.4849 / 0.5042 | **4.6 pd** |
+| BF16 | 0.4717 / 0.5964 / 0.6272 / 0.5144 | **15.6 pd** |
+
+So "CTS does not track BF16 for some seeds" is BF16 variance, not CTS variance. CTS is the stable
+arm; BF16 lands in one of two modes (~0.47 or ~0.60–0.63) depending on the ordering draw, and both
+scene grouping and amax bucketing change which draw you get rather than fixing anything.
+
+**Design consequence:** at 4k the ordering lottery is ±12 pd while the quantisation difference is
+1–2 pd, so a single run per cell cannot resolve it. Any further ordering or precision comparison
+needs n ≥ 3 order seeds per cell and a distribution comparison; the earlier single-run contrasts in
+this document (grouped vs ungrouped at s43, bucket vs ungrouped at s42) are one draw each.
+
+**Not established:** whether BF16's mode is predictable before the run — the 4k EMA does separate
+the four cells (1.26 / 1.31 / 1.35 for the high mode against 1.50 for the low one), which would make
+an n=1 screen possible, but that is four points and not a calibration.
+
+### 9. Band-width ladder — the s43/o43 8k arms (2026-12-13, a52/a54 BF16 + a53 CTS)
+
+§7 left the band table at *running*. Both BF16 arms finished and evaluated on 12-13; the CTS-196
+band-2 arm is live on a53. Setup is identical to §3 except the builder's `--band`: same s43/o43
+stream, 8k schedule, base init, mb12 x 8 = gbs 96, `disjoint_2va`, `DATA_SEED=43`, `SEED=43`,
+`ORDER_SEED=43`, root export only, inside `zyc-w0`.
+
+| Arm | Order file | Run directory | Node | Window (CST) | Eval tag | PDMS | 8k EMA 0.99 | 4k EMA 0.99 |
+|---|---|---|---:|---|---|---:|---:|---:|
+| BF16 band 2 | `X/order_band2_8k_s43.npy` | `RUNS/band_20261213/pt_bf16_mb12_band2_s43_o43` | a52 | 09:10:26 → train rc=0 14:40:59, eval done 15:04:35 | `zs8k_bf16_s43_band2` | **0.638697** | 1.2147 | 1.3137 |
+| BF16 band 4 | `X/order_band4_8k_s43.npy` | `RUNS/band_20261213/pt_bf16_mb12_band4_s43_o43` | a54 | 09:11:08 → train rc=0 14:42:35, eval done 15:28:26 | `zs8k_bf16_s43_band4` | 0.484959 | 1.3709 | 1.4499 |
+| CTS-196 band 2 | `X/order_band2_8k_s43.npy` | `RUNS/band_20261213/pt_cts196_mb12_band2_s43_o43` | a53 | 15:24:48 → live (4,683/8,000 at 18:43; ETA ~21:20 + eval ~30-50 min) | `zs8k_cts196_s43_band2` | pending | pending | 1.4075 |
+
+Both BF16 evals report `succ=12146`; markers `OPS/bf16_s43_band2.pdms`, `OPS/bf16_s43_band4.pdms`.
+The CTS arm prints `量化 196 个 Linear` (=1) and writes `OPS/cts_s43_band2.pdms` on completion.
+Launchers/logs: `OPS/run_band_8k.sh <band> <node>` → `OPS/band{2,4}.log` + `band{2,4}_eval.out`;
+CTS: `OPS/run_band2_cts_a53.sh` → `OPS/band2_cts.log` + `band2_cts.out`.
+
+**Composition and result** (the band-0.001 and random rows are §3-§4):
+
+| composition | within-batch key spread | all-low | PDMS | 8k EMA 0.99 |
+|---|---:|---:|---:|---:|
+| bucket, band 0.001 | 0.001 | 17.7 % | 0.514406 | 1.3129 |
+| **bucket, band 2** | **1.78** | **9.0 %** | **0.638697** | **1.2147** |
+| bucket, band 4 | 2.79 | 9.0 % | 0.484959 | 1.3709 |
+| random | 6.81 | 0 % | 0.627171 | 1.2601 |
+
+**The band response is not monotone.** Band 2 and band 4 sit at the same 9.0 % all-low fraction but
+differ by 0.156 nats and **15.3 pd** (0.6387 vs 0.4850), so the dead-step share alone does not
+explain the band effect; either the within-batch spread (1.78 vs 2.79) or the specific composition
+draw does. At n=1 per band those are not separable.
+
+BF16 100-step mean loss (same order seed, same schedule):
+
+| step | band 0.001 | band 2 | band 4 |
+|---:|---:|---:|---:|
+| 2,000 | 1.492 | 1.441 | 1.530 |
+| 4,000 | 1.385 | 1.312 | 1.453 |
+| 6,000 | 1.319 | 1.221 | 1.387 |
+| 8,000 | 1.315 | 1.218 | 1.374 |
+
+Band 2's advantage over band 0.001 appears after 4k (0.073 nats at 4k, 0.097 at 8k); band 4 is worse
+than both from 2k onward.
+
+**Loss ranks PDMS at 8k, not at 4k.** Across the four BF16 ordering cells the 8k order is exact:
+1.2147 → 0.6387, 1.2601 → 0.6272, 1.3129 → 0.5144, 1.3709 → 0.4850. At 4k it does not: band 0.001
+and band 2 are only 0.073 nats apart at 4k (1.3868 vs 1.3137) but 12.4 pd apart at 8k, and band 4 is
+the worst at both. So a 4k EMA is not a valid screen across orderings; the 8k endpoint is the
+readout horizon.
+
+Consequence for the current arm: the band-2 BF16 reference 0.6387 is one draw, and band 4 shows the
+same-9 % region can also land at 0.485. The paired CTS readout can be stated against the band-2 BF16
+draw, but "band 2 fixes BF16's level" is not a level claim until the band-2 cell is replicated
+(§7 item 1).
+
+**Live readout, CTS band 2 (prediction, not result).** At 4k the CTS EMA 0.99 is 1.4075 against BF16
+1.3137: **+0.094 nats / +7.1 % rel** (`rel = (EMA_cts − EMA_bf16)/EMA_bf16`, α=0.99, `E1=L1`); the
+last-100 mean at 4.68k is +8.3 %. Second-half descents in this batch are −0.074…−0.099 nats (CTS
+band 0.001 −0.078, BF16 band 2 −0.099, BF16 band 4 −0.079; random −0.150), so 8k lands at ≈1.31-1.33,
+i.e. **+0.09…+0.12 nats** above BF16 band 2. On the 8k rank relation that maps to ≈0.50-0.52, the
+band-0.001 CTS level, not the BF16 band-2 level. Across the whole ordering ladder CTS has moved
++1.9 pd (0.4849 → 0.5042) while BF16 moved 15.6 pd.
