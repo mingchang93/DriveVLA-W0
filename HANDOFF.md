@@ -4252,3 +4252,175 @@ logged **zero** kills.
 - The 0.687 BF16 cell is the lowest pretrain→SFT number on record; before quoting the pair
   against the 11-29 family, confirm both used the same `navtest_qwen_2va.pkl` view set — the
   eval helper is shared, but that was not re-verified for this batch.
+
+## 2026-12-12/13 — amax-key bucketing: measurement, order construction, three runs
+
+Scene-grouped ordering (12-window blocks) collapsed the CTS/BF16 divergence but cost a whole score
+basin on seed 43 (46.890 vs 60.506 at 4k). This batch replaces the proxy — "batches that share a
+scene" — with the quantity the hypothesis is actually about: **batches that share an activation
+scale**. Everything below is per-sample amax of the backward tensor at the 196 quantised Linears
+(`role=g`, `_quant(g2, BWD_DST_MAX, ...)`), never the forward activations, which take the
+`npu_dynamic_quant` path before the probe is reached.
+
+### 1. Measurement (full pool, base model)
+
+A frozen pass over the pinned 768k pairs at 8000 steps x 96 samples (BS=12, GA=1, lr 1e-12,
+`SHUFFLE=False`, `ORDER_SEED=42`) recorded per-sample amax on 13 layers x 7 modules = **91 label
+rows per sample**, 69,888,001 rows / 6.5 GB. The probe was extended for this: `HIF8_LAYER_PER_SAMPLE=1`
+reduces over every axis except the batch dim (`PROBE_BS`), because at BS=12 the stock writer reduces
+the whole micro-batch to one amax.
+
+Key = median over the 91 labels of `log2(amax)` minus that label's median over samples.
+
+| set | p1 | p10 | p50 | p90 | p99 | low at −2.43 |
+|---|---:|---:|---:|---:|---:|---:|
+| base model, full pool | −6.62 | −3.83 | 0.00 | +2.06 | +2.52 | **17.8 %** |
+| our grouped 8k ckpt, 2,400 samples | −5.94 | — | +0.09 | +0.80 | +4.47 | 29.1 % |
+
+Validation, in order of strength:
+
+- **exact reproduction** of zyc's `groups.csv` on the same 2,400 windows: Spearman 1.0000, key
+  diff 0.000, bucket agreement 2400/2400 (low 661 = 27.5 %). The row order, the 12-samples-per-step
+  layout and the key definition all match.
+- **stable across training**: 4k vs 8k of the same run, 0.930 / 99.5 % bucket agreement.
+- **transfers across models**: their 8k ckpt vs ours 0.897 / 98.1 %; theirs vs our 4k 0.863 / 98.0 %.
+- **per-sample loss is not a substitute**: Spearman(loss, key) = **0.073**, bucket agreement 63.4 %
+  against a 70.9 % constant-class baseline; the groups differ by 0.13 nats of loss while their
+  gradient amax differs ~78x and their energy 14,362x. Supervised-token counts are identical
+  (median 12 in both).
+
+### 2. Order construction
+
+`tools/zyc/build_bucket_order.py` sorts a stream prefix by key, fills each batch of 12 from as many
+distinct **stream-position bands** as the local key window allows, then shuffles batch order with a
+seed. `validate_bucket_order.py` asserts the permutation and reports key spread, band diversity and
+the low-group share. `tools/zyc/reindex_keys.py` moves keys between order seeds through both
+`randperm`s — valid because amax is a property of the sample's own activations, independent of its
+batch mates.
+
+The stratification is not cosmetic: `corr(key, stream index) = −0.496`. The first ~20 % of the pinned
+pool is systematically high-amax (decile means +2.18, +1.45 against −0.3…−1.6 for the rest), so a
+naive sort-by-key produces batches that are also one corpus region — scene blocking under another
+name. The builder's band requirement is what breaks that.
+
+| order | within-batch key range (median / p90) | position bands per batch | all-low batches |
+|---|---|---:|---:|
+| random (reference) | 6.808 / 8.881 | — | 0 % |
+| naive sort-by-key (4k) | 0.0001 / 0.0006 | ~1 | — |
+| **stratified, 4k prefix (s43)** | **0.002 / 0.014** | **12 (p10 11)** | 17.7 % |
+| **stratified, full 8k (s43)** | **0.001 / 0.007** | **12 (p10 11)** | 17.7 % |
+
+### 3. Execution matrix
+
+Roots: `RUNS=/mnt/sfs_turbo/lmc/runs`, `OPS=/mnt/sfs_turbo/lmc/ops_sft8k_20261211`,
+`X=/mnt/sfs_turbo/lmc/amaxscan_20261212`. All runs inside container `zyc-w0`, init
+`/mnt/sfs_turbo/models/Qwen3-VL-2B-Instruct`, mb12 x 8 = gbs 96, `disjoint_2va`, `DATA_SEED=42`,
+`SEED=43`, `ORDER_SEED=43`, `SAVE_STRATEGY=no` (root export only).
+
+| Arm | Order file | Run directory | Node | Window (CST) | Eval tag |
+|---|---|---|---|---|---|
+| BF16 s43/o43, 4k of 8k | `X/order_bucket_4k_strat_s43.npy` | `RUNS/bucket_20261212/pt_bf16_mb12_bucket_s43_o43` | a53 | 12-12 18:53:26 → 21:42:05 (2 h 49 m, 2.47 s/step) | `zs4k_bf16_s43_bucket` |
+| CTS-196 s43/o43, 8k | `X/order_bucket_8k_s43.npy` | `RUNS/bucket_20261213/pt_cts196_mb12_bucket_s43_o43` | a51 | 12-13 00:43:26 → export 06:25:50, eval done 06:51:32 | `zs8k_cts196_s43_bucket` |
+| BF16 s43/o43, 8k | `X/order_bucket_8k_s43.npy` | `RUNS/bucket_20261213/pt_bf16_mb12_bucket_s43_o43` | a53 | 12-13 00:30:35 → export 06:05, eval done 06:28:15 | `zs8k_bf16_s43_bucket` |
+
+Supporting artifacts: `X/keys.npy` (768k, ORDER_SEED=42 stream), `X/keys_s43.npy` (re-indexed),
+`X/order_bucket_8k_s43.npy`, and the 2,400-sample probe passes under
+`/mnt/sfs_turbo/lmc/amaxprobe_20261211/{A_theirs8k,B_ours8k,C_ours4k_hydrated,D_ours8k_wide}/layer.csv`.
+Launchers: `OPS/run_bucket_bf16.sh` (4k), `OPS/run_bucket_8k.sh` (8k + eval).
+
+### 4. Results
+
+**4k BF16, bucket vs its ungrouped reference:**
+
+| metric | bucket | reference | delta |
+|---|---:|---:|---:|
+| 4k EMA 0.99 | 1.4294 | 1.4103 | +0.019 nats |
+| zero-shot PDMS | 0.466764 | 0.605056 | **−13.83 pd** |
+
+**8k pair, bucket vs ungrouped and against scene grouping:**
+
+| arm | 8k EMA 0.99 | PDMS | ungrouped ref | Δ | scene-grouped 8k |
+|---|---:|---:|---:|---:|---:|
+| CTS-196 s43 | 1.3051 | 0.504180 | 0.484876 | **+1.93 pd** | 0.475015 |
+| BF16 s43 | 1.3129 | 0.514406 | 0.627171 | **−11.28 pd** | 0.477386 |
+
+Pair tracking, the metric this was built for:
+
+| ordering | CTS − BF16 (PDMS) | EMA0.9 loss rel |
+|---|---:|---:|
+| ungrouped (12-03/12-05 references) | −14.23 pd | +3.666 % over 201-4000 |
+| scene-grouped (12-09) | −0.24 pd | ≤0.11 % |
+| **amax-bucketed (this batch)** | **−1.02 pd** | **−0.241 % over 201-8000** |
+
+### 5. What this establishes, and what it does not
+
+- **Established:** the key is reproducible, stable across 4k→8k (0.93) and transfers across models
+  (0.86-0.90), so a static bucketing built from one frozen pass is defensible. Loss cannot stand in
+  for it (0.073).
+- **Established:** amax bucketing closes the CTS/BF16 divergence as effectively as scene grouping
+  (−1.02 pd vs −14.23 pd ungrouped; −0.24 % vs +3.67 % rel).
+- **Established:** it does so by **pulling BF16 out of its 0.63 basin**, not by lifting CTS (which
+  gains +1.9 pd). At 8k the pair meets at ~0.51, between ungrouped (0.63 / 0.48) and scene-grouped
+  (0.477 / 0.475).
+- **Not established:** whether the ~11 pd BF16 cost is the ordering or the 17.7 % all-low batches.
+  Both are present in every bucket arm and this design cannot separate them.
+- **Not established:** whether bucketing is level-neutral on a seed without a basin. s42 ungrouped
+  is 47.165 (BF16) / 45.578 (CTS) and has never been run under a bucket order.
+- **Not established:** that the 0.627 BF16 s43 reference is reproducible — the basin has been
+  measured once, and every ordering claim here rests on it.
+
+### 6. Operational notes
+
+- The first probe patch reduced over `t.shape[0]` and ignored `HIF8_PROBE_LABELS` in the layer
+  writer; with `{rank}` also not expanding for `HIF8_LAYER`, all 8 ranks wrote one file and it grew
+  to **215 GB in 20 minutes** before being killed. Fixed by an explicit `PROBE_BS`, a rank column
+  and a label filter; the current writer produces 8,736 rows/step.
+- `run_bucket_8k.sh` was edited (adding the a53 case) while a51's bash was mid-execution of the same
+  file, which left that shell reading shifted content; a51 sat in its gate loop for 12 minutes until
+  restarted. Editing a running script invalidates bash's read offset — edit, then restart.
+- A `pkill -f "run_bucket_8k.sh cts"` issued from the same `ssh` command line killed its own shell
+  before the relaunch. Kill by explicit PID only.
+
+### 7. Next actions — the knob ladder
+
+The 12-13 pair cannot separate the two explanations for the −11 pd (`ordering per se` vs `17.7 % all-low
+batches`), because every bucket arm contains both. The ladder below isolates them one knob at a time,
+holding the seed (s43/o43), the 8k schedule, the sample multiset and the stratification fixed.
+
+**Running: band width.** Widening the key band keeps the scale far tighter than random while halving
+the dead-step fraction.
+
+| composition | within-batch key spread | all-low batches | PDMS | EMA 0.99 |
+|---|---:|---:|---:|---:|
+| bucket, band 0.001 (degenerate) | 0.001 | 17.7 % | 0.514406 | 1.3129 |
+| **bucket, band 2** (a52) | **1.78** | **9.0 %** | *running* | *running* |
+| **bucket, band 4** (a54) | **2.79** | **9.0 %** | *running* | *running* |
+| random mixing | 6.81 | 0 % | 0.627171 | 1.2601 |
+
+Orders: `X/order_band{2,4}_8k_s43.npy`, built with `build_bucket_order.py --band N`, gate 12-13
+09:10, both nodes, evals included. Reading rule: if PDMS climbs toward 0.627 as the band widens, the
+cost was the dead steps; if it is flat, homogenising the stream costs regardless of how wide the band is.
+
+**Not started, ranked.**
+
+| # | knob | concrete change | what it settles | cost | verdict |
+|---:|---|---|---|---:|---|
+| 1 | order replicate | builder `--seed` changed, same batch composition | error bar on 0.514 (is it a level or a draw) | 2 h 49 m at 4k | do it only if the band result lands within ~2 pd of the 0.627 reference |
+| 2 | seed without a basin | bucket order on s42/o42 (ungrouped BF16 47.165, CTS 45.578) | whether bucketing is level-neutral where no basin exists — the only cell that generalises | 2 × 5.5 h, or 2 × 2 h 49 m at 4k | **highest value after the ladder**; every current claim is s43-only |
+| 3 | low-group handling | drop the 17.8 % low samples, or sample them every other epoch | dead steps directly | 5.5 h | strong discriminator, but a recovery is ambiguous (fewer dead steps vs a different training distribution) |
+| 4 | grouping variants | `PAIR_ORDER_BLOCK` 6 / 24, `PAIR_ORDER_GROUP_PREFIX` 96000 | whether the scene-grouping loss scales with adjacency or is flat in block size | 3 h each | only if scene grouping stays a live option |
+| 5 | threshold | cut at −1.0 or −4.0 instead of −2.43 | sensitivity to where the easy/hard line is drawn | 5.5 h | skip: the distribution's valley is empty (1.3 % of samples within 0.5 binade of the cut), so moving inside it changes little |
+
+**Before any of the above**, two 25-minute checks that gate the interpretation: re-evaluate the ungrouped
+BF16 s43 8k checkpoint (currently 0.627171, measured once) to confirm the basin is reproducible, and the
+same for CTS (0.484876). If either drifts, the −11 pd has no stable baseline and the ladder is measuring
+noise.
+
+**Reproduction pointers.** Code: `PAIR_ORDER_MODE=bucket` + `_bucket_pair_order` in
+`data_qwen_vla.py` (local commit `9a581a6`, box `203ac3d` — landed as a patch because the box could not
+reach GitHub), `tools/zyc/{build_bucket_order,validate_bucket_order,reindex_keys}.py`. Data:
+`X/keys.npy`, `X/keys_s43.npy`, `X/order_bucket_4k_strat_s43.npy`, `X/order_bucket_8k_s43.npy`,
+`X/order_band{2,4}_8k_s43.npy`. The band path had two bugs worth remembering: the cap was inert
+because the 240-sample fill window always sat inside 0.001 binades, and the first interleave dropped
+samples so the order was not a permutation — both are fixed and the validator (`OK`) is the gate.
+
