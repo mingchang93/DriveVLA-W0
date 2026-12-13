@@ -4477,15 +4477,15 @@ an n=1 screen possible, but that is four points and not a calibration.
 ### 9. Band-width ladder — the s43/o43 8k arms (2026-12-13, a52/a54 BF16 + a53 CTS)
 
 §7 left the band table at *running*. Both BF16 arms finished and evaluated on 12-13; the CTS-196
-band-2 arm is live on a53. Setup is identical to §3 except the builder's `--band`: same s43/o43
-stream, 8k schedule, base init, mb12 x 8 = gbs 96, `disjoint_2va`, `DATA_SEED=43`, `SEED=43`,
-`ORDER_SEED=43`, root export only, inside `zyc-w0`.
+band-2 arm finished on a53 at 21:02:30 and evaluated at 21:25:16. Setup is identical to §3 except
+the builder's `--band`: same s43/o43 stream, 8k schedule, base init, mb12 x 8 = gbs 96,
+`disjoint_2va`, `DATA_SEED=43`, `SEED=43`, `ORDER_SEED=43`, root export only, inside `zyc-w0`.
 
 | Arm | Order file | Run directory | Node | Window (CST) | Eval tag | PDMS | 8k EMA 0.99 | 4k EMA 0.99 |
 |---|---|---|---:|---|---|---:|---:|---:|
 | BF16 band 2 | `X/order_band2_8k_s43.npy` | `RUNS/band_20261213/pt_bf16_mb12_band2_s43_o43` | a52 | 09:10:26 → train rc=0 14:40:59, eval done 15:04:35 | `zs8k_bf16_s43_band2` | **0.638697** | 1.2147 | 1.3137 |
 | BF16 band 4 | `X/order_band4_8k_s43.npy` | `RUNS/band_20261213/pt_bf16_mb12_band4_s43_o43` | a54 | 09:11:08 → train rc=0 14:42:35, eval done 15:28:26 | `zs8k_bf16_s43_band4` | 0.484959 | 1.3709 | 1.4499 |
-| CTS-196 band 2 | `X/order_band2_8k_s43.npy` | `RUNS/band_20261213/pt_cts196_mb12_band2_s43_o43` | a53 | 15:24:48 → live (4,683/8,000 at 18:43; ETA ~21:20 + eval ~30-50 min) | `zs8k_cts196_s43_band2` | pending | pending | 1.4075 |
+| CTS-196 band 2 | `X/order_band2_8k_s43.npy` | `RUNS/band_20261213/pt_cts196_mb12_band2_s43_o43` | a53 | 15:24:48 → train rc=0 21:02:30, eval done 21:25:16 | `zs8k_cts196_s43_band2` | **0.482865** | 1.3637 | 1.4075 |
 
 Both BF16 evals report `succ=12146`; markers `OPS/bf16_s43_band2.pdms`, `OPS/bf16_s43_band4.pdms`.
 The CTS arm prints `量化 196 个 Linear` (=1) and writes `OPS/cts_s43_band2.pdms` on completion.
@@ -4529,10 +4529,20 @@ same-9 % region can also land at 0.485. The paired CTS readout can be stated aga
 draw, but "band 2 fixes BF16's level" is not a level claim until the band-2 cell is replicated
 (§7 item 1).
 
-**Live readout, CTS band 2 (prediction, not result).** At 4k the CTS EMA 0.99 is 1.4075 against BF16
-1.3137: **+0.094 nats / +7.1 % rel** (`rel = (EMA_cts − EMA_bf16)/EMA_bf16`, α=0.99, `E1=L1`); the
-last-100 mean at 4.68k is +8.3 %. Second-half descents in this batch are −0.074…−0.099 nats (CTS
-band 0.001 −0.078, BF16 band 2 −0.099, BF16 band 4 −0.079; random −0.150), so 8k lands at ≈1.31-1.33,
-i.e. **+0.09…+0.12 nats** above BF16 band 2. On the 8k rank relation that maps to ≈0.50-0.52, the
-band-0.001 CTS level, not the BF16 band-2 level. Across the whole ordering ladder CTS has moved
-+1.9 pd (0.4849 → 0.5042) while BF16 moved 15.6 pd.
+**Result, CTS band 2.** The 8k EMA 0.99 is 1.3637 against BF16 1.2147: **+0.149 nats / +12.3 % rel**
+(from +0.094 nats / +7.1 % at 4k; `rel = (EMA_cts − EMA_bf16)/EMA_bf16`, α=0.99, `E1=L1`). PDMS lands
+at **0.482865**, i.e. **−15.58 pd** from BF16 band 2 and −2.13 pd from CTS's own band-0.001 arm
+(0.504180). Tracking fails the ≤2-pd bar by a wide margin and the level did not survive: the pair
+sits in the random-mixing regime (−14.23 pd), not the band-0.001 regime (−1.02 pd).
+
+The loss-only projection (~0.49-0.52) was directionally right but ~1 pd high. Part of the 8k loss
+gap is the +0.05 data-phase step at ~7.78k seen in BF16 (both arms share the order file), not a
+smooth divergence; the smoothed 4k→8k widening (+7.1 % → +12.3 %) is still real.
+
+Interpretation: band 2 restores BF16's 0.639 basin but does not fix CTS tracking. With band 0.001
+(both ~0.51) and band 4 BF16 (0.485), the band knob moves BF16, not CTS — CTS's four ordering cells
+are 0.4558 / 0.4586 / 0.4849 / 0.5042 (4.6 pd) against BF16's 15.6 pd.
+
+Same-checkpoint repeatability (a54, fresh full inference, `_rep` tags): BF16 0.627171 → 0.630211
+(+0.30 pd), CTS 0.484876 → 0.483094 (−0.18 pd), succ=12146 both. Measurement noise is ≤0.3 pd, so
+the 15.6-pd pair gap is not an eval artefact.
