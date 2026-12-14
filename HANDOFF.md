@@ -4608,3 +4608,44 @@ second seed/order for 168; which of the 28 excluded `o_proj` layers matter; and 
 finds nothing — copy `preprocessor_config.json`, `video_preprocessor_config.json`,
 `configuration.json`, `chat_template.json` from the base model into the checkpoint (one 26-s failed
 eval otherwise). Full evals serialize on `navsim_workspace/.eval_full.lockdir`.
+
+## 2026-12-14 — CTS-168 band-2 8k endpoint (PASS, one seed/order)
+
+Resumed the 4k CTS-168 arm to 8000 on a53, holding the band-2 order
+(`X/order_band2_8k_s43.npy`), `DATA_SEED=42`, `SEED=43`, `ORDER_SEED=43`, mb12 x 8 = gbs 96,
+8k cosine, `HIF8=cts`, `HIF8_IGNORE=lm_head,o_proj` (168 Linear). Training ran 11:15-14:06
+(~2 h 51 m at 2.5 s/step); full navtest ran 14:07:52-14:32:14, all 12,146 scenes, tag
+`zs8k_cts168_s43_band2`.
+
+Run dir: `RUNS/precision_20261214/pt_cts168_mb12_band2_s43_o43`; `checkpoint-8000` retained.
+
+| metric | value |
+|---|---:|
+| PDMS @ 8k | **0.630253** |
+| BF16 band-2 8k (reference) | 0.638697 |
+| CTS-168 vs BF16 | **−0.84 pd** |
+| CTS-196 band-2 8k | 0.482865 |
+| CTS-168 vs CTS-196 | **+14.74 pd** |
+| CTS-168 @ 4k | 0.617641 |
+| 4k → 8k, CTS-168 | +1.26 pd |
+| 4k → 8k, BF16 band-2 | +9.10 pd |
+| EMA 0.99 @ 8k, CTS-168 | 1.222949 |
+| EMA 0.99 @ 8k, BF16 | 1.214700 |
+| rel of EMA (α=0.99) | **+0.679 %** |
+| EMA Δ, nats (exp(Δ)−1) | +0.00825 (+0.83 %) |
+
+Raw loss over the resumed half (4001-8000): signed rel **+0.493 %**, absolute rel **0.718 %**,
+abs/signed 1.46, mean Δ **+0.0059 nats**; last 500 signed +0.642 %, absolute 0.771 %, mean Δ
++0.0076 nats. The 4k rel of EMA was +0.270 %, so the loss gap widened slowly, not diverged.
+
+**Reading.** Excluding `o_proj` fixes the 196 tracking failure at the 8k endpoint: 196 is
+−15.58 pd, 168 is **−0.84 pd**, inside the ≤2-pd bar. The 4k +7.00-pd advantage does not
+persist: BF16 band-2 gains +9.10 pd from 4k to 8k while CTS-168 gains +1.26 pd, so the 8k pair
+is essentially tied. The loss gap stays small and positive (+0.68 % rel), consistent with the
+small PDMS deficit. This is still n=1 seed/order at one horizon; a second seed/order, 168 at
+band 0.001, and which of the 28 `o_proj` layers matter remain open.
+
+**Operational.** The resume must write into the original run directory: `train_qwen_vla.py`
+only calls `trainer.train(resume_from_checkpoint=True)` when `output_dir` contains
+`checkpoint-*`; a fresh `_resume8k` directory restarts at step 0. The 4k log is archived as
+`train.log.4k`; eval ran on `checkpoint-8000` and finished 2 min after the 14:30 extension.
