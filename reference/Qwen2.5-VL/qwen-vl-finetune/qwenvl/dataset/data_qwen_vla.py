@@ -987,6 +987,37 @@ class LazySupervisedNuplan2VAROSSDataset(Dataset):
                 else np.asarray(pair_subset)
             )
             self.pair_indices = pair_subset_np[pair_order.cpu().numpy()]
+            # Optional low-group drop: remove samples whose frozen amax key is below
+            # PAIR_ORDER_DROP_BELOW before any order transform. The order file must be
+            # built on the same filtered key array. Keep indices are truncated to a
+            # multiple of PAIR_ORDER_BUCKET_BS so a bucket order can cover them exactly.
+            _drop_below = os.environ.get("PAIR_ORDER_DROP_BELOW", "").strip()
+            if _drop_below and self.dataset_role == "train":
+                _keys_path = os.environ.get("PAIR_ORDER_KEYS_FILE", "").strip()
+                if not _keys_path:
+                    raise RuntimeError(
+                        "PAIR_ORDER_DROP_BELOW needs PAIR_ORDER_KEYS_FILE"
+                    )
+                _keys = np.load(_keys_path)
+                if _keys.size != self.pair_indices.size:
+                    raise RuntimeError(
+                        "PAIR_ORDER_KEYS_FILE has %d entries, pair_indices has %d"
+                        % (_keys.size, self.pair_indices.size)
+                    )
+                _drop_bs = int(os.environ.get("PAIR_ORDER_BUCKET_BS", "12"))
+                _keep = np.flatnonzero(_keys >= float(_drop_below))
+                _keep = _keep[:(_keep.size // _drop_bs) * _drop_bs]
+                self.pair_indices = self.pair_indices[_keep]
+                self.num_pair_samples = int(self.pair_indices.size)
+                rank0_print(
+                    "LowGroupDrop: kept %d/%d samples (%.2f %%), key >= %s"
+                    % (
+                        self.num_pair_samples,
+                        _keys.size,
+                        100.0 * self.num_pair_samples / _keys.size,
+                        _drop_below,
+                    )
+                )
             _order_mode = os.environ.get("PAIR_ORDER_MODE", "random").strip().lower()
             if self.dataset_role == "train" and _order_mode == "grouped":
                 if os.environ.get("PAIR_ORDER_GROUP_REMAINDER", "0").strip() == "1":
