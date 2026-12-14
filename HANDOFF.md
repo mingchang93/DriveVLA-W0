@@ -4546,3 +4546,65 @@ are 0.4558 / 0.4586 / 0.4849 / 0.5042 (4.6 pd) against BF16's 15.6 pd.
 Same-checkpoint repeatability (a54, fresh full inference, `_rep` tags): BF16 0.627171 → 0.630211
 (+0.30 pd), CTS 0.484876 → 0.483094 (−0.18 pd), succ=12146 both. Measurement noise is ≤0.3 pd, so
 the 15.6-pd pair gap is not an eval artefact.
+
+### 10. Precision screens — the 4k table and the o_proj result (2026-12-14, a51/a52/a54)
+
+The ordering ladder was exhausted (§9: CTS spans 4.6 pd over six cells, BF16 15.6 pd), so this batch
+held the band-2 order and the 8k schedule fixed and changed the quantizer. Every 4k cell is
+`checkpoint-4000` of the same `STEPS=8000` run (or `STOP_AT_STEP=4000`), so the 4k rows share data
+order, LR prefix and seeds; the 8k column is the completed run. PDMS is the full 12,146-scene navtest;
+EMA is α=0.99 with `E1=L1`.
+
+| Arm | Order / run directory | Steps | HiF8 config | PDMS @ ckpt | EMA@4k | EMA@8k |
+|---|---|---|---|---:|---:|---:|
+| BF16 band 0.001 (ref) | `X/order_bucket_8k_s43.npy`; `RUNS/bucket_20261213/pt_bf16_mb12_bucket_s43_o43` ckpt-4000 | 8k run, 4k eval | off | 0.456493 | 1.3868 | 1.3129 |
+| CTS-196 band 0.001 (ref) | same order; `RUNS/bucket_20261213/pt_cts196_mb12_bucket_s43_o43` ckpt-4000 | 8k run, 4k eval | cts, ignore `lm_head` (196) | 0.465770 | 1.3830 | 1.3051 |
+| BF16 band 2 (ref) | `X/order_band2_8k_s43.npy`; `RUNS/band_20261213/pt_bf16_mb12_band2_s43_o43` ckpt-4000 | 8k run, 4k eval | off | 0.547647 | 1.3137 | 1.2147 |
+| CTS-196 band 2 (ref) | same order; `RUNS/band_20261213/pt_cts196_mb12_band2_s43_o43` ckpt-4000 | 8k run, 4k eval | cts, ignore `lm_head` (196) | 0.469005 | 1.4075 | 1.3637 |
+| BF16 lowdrop | `X/order_lowdrop_8k_s43.npy`; `RUNS/lowdrop_20261213/pt_bf16_mb12_lowdrop_s43_o43` ckpt-4000 | stopped ~4.6k | off | 0.539308 | 1.5544 | — |
+| CTS-196 lowdrop | same order; `RUNS/lowdrop_20261213/pt_cts196_mb12_lowdrop_s43_o43` ckpt-4000 | stopped ~4.6k | cts, ignore `lm_head` (196) | 0.459583 | 1.6788 | — |
+| **CTS-168 band 2** | `X/order_band2_8k_s43.npy`; `RUNS/precision_20261214/pt_cts168_mb12_band2_s43_o43` | 4k (`STOP_AT_STEP=4000`) | cts, ignore `lm_head,o_proj` (**168**) | **0.617641** | 1.3173 | — |
+| CTS-DTS band 2 | same order; `RUNS/precision_20261214/pt_dts_mb12_band2_s43_o43` | 8k | dts, ignore `lm_head` (196), interval 10, `HIF8_DTS_HISTORY=16`, `HIF8_DTS_ALGO=max` | 0.479273 | 1.4077 | 1.3663 |
+
+Eval tags: `zs4k_bf16_s43_bucket8k`, `zs4k_cts196_s43_bucket8k`, `zs4k_bf16_s43_band2`,
+`zs4k_cts196_s43_band2`, `zs4k_bf16_s43_lowdrop`, `zs4k_cts196_s43_lowdrop`,
+`zs4k_cts168_s43_band2`, `zs8k_dts_s43_band2`. Launchers/logs: `OPS/run_precision4k.sh`,
+`OPS/run_precision8k.sh`, `OPS/eval_4k_refs_queue.sh` → `OPS/precision_*.log`,
+`OPS/eval_4k_refs_queue.log`.
+
+All PDMS values are checkpoint-4000 evals except DTS, which is the 8k endpoint. The band-2 CTS-196
+8k endpoint is 0.482865 (§9).
+
+**4k pair table.**
+
+| order | CTS | BF16 | CTS−BF16 |
+|---|---:|---:|---:|
+| band 0.001 | 0.465770 | 0.456493 | **+0.93 pd** |
+| band 2 | 0.469005 | 0.547647 | −7.86 pd |
+| lowdrop | 0.459583 | 0.539308 | −7.97 pd |
+| band 2, CTS 168 | **0.617641** | 0.547647 | **+7.00 pd** |
+
+- **Dead-batch removal lifts BF16, not CTS.** The lowdrop order is the band-0.001 order rebuilt on
+  the stream with key < −2.43 removed (631,656/768,000 = 82.25 %, 3 tail samples dropped to make the
+  block count divisible by 12; 0 all-low batches, median spread 0.0009). At 4k it moves BF16
+  **+8.28 pd** and CTS **−0.62 pd**: the treatment breaks a pair that tracked at +0.93 pd.
+- **o_proj is the tracking culprit.** With `o_proj` excluded (168 vs 196 Linears) at the same band-2
+  order and 4k checkpoint, CTS moves **+14.86 pd** (0.469005 → 0.617641) and **+7.00 pd over BF16**.
+  The 4k EMA falls 1.4075 → 1.3173 (−0.090 nats) against BF16 1.3137. The EMA-smoothed relative
+  error is **+0.27 %** (α=0.99, range −0.16…+0.42 %) versus **+7.1 %** for the 196-Linear arm; the
+  band-0.001 pair was −0.24 %. CTS 168 sits in the tracking regime, 196 does not.
+- **DTS is a null.** At 8k the smoothed scale gives EMA 1.3663 vs 1.3637 and PDMS 0.479273 vs
+  0.482865 (−0.36 pd): decoupling the scale from the batch amax does nothing, so the batch-amax
+  scale hypothesis is dead.
+- **Horizon matters.** The band-2 196 pair moves +7.1 % → +12.3 % rel from 4k to 8k and −7.86 →
+  −15.58 pd; a 4k cell is a checkpoint, not a proxy for the 8k level. Eval repeatability is ≤0.3 pd
+  (§9), so the 168 gains are far outside noise.
+
+**Not established.** The CTS-168 8k endpoint (the resume attempt failed: HF ignored
+`--resume_from_checkpoint` and restarted at step 0; killed, the optimizer checkpoint is intact); a
+second seed/order for 168; which of the 28 excluded `o_proj` layers matter; and 168 at band 0.001.
+
+**Operational.** Killed-before-export runs have no run root, so `eval_ckpt.sh`'s processor hydration
+finds nothing — copy `preprocessor_config.json`, `video_preprocessor_config.json`,
+`configuration.json`, `chat_template.json` from the base model into the checkpoint (one 26-s failed
+eval otherwise). Full evals serialize on `navsim_workspace/.eval_full.lockdir`.
