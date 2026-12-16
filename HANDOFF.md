@@ -4649,3 +4649,193 @@ band 0.001, and which of the 28 `o_proj` layers matter remain open.
 only calls `trainer.train(resume_from_checkpoint=True)` when `output_dir` contains
 `checkpoint-*`; a fresh `_resume8k` directory restarts at step 0. The 4k log is archived as
 `train.log.4k`; eval ran on `checkpoint-8000` and finished 2 min after the 14:30 extension.
+
+## 2026-12-15 — band-2 43/* order screen, 4k, six arms (PASS, loss only)
+
+Six 4k nuPlan pretrain arms on a51/a54 at fixed weights seed 43 and the band-2 order, crossing
+two order seeds (42, 44) with three precision arms (BF16, CTS-168, CTS-196). Together with the
+existing 43/43 band-2 anchors this completes the 3×3 order × precision table at 4k. No navtest
+eval was launched for any of the six, so this section reports training loss only; PDMS is not
+available for the new cells.
+
+**Recipe.** All six: `SEED=43`, `DATA_SEED=42`, `disjoint_2va`, `NUPLAN_PAIR_SAMPLES=768000`,
+mb 12 × 8 = gbs 96, `STEPS=8000` + `STOP_AT_STEP=4000` (first 4k of the 8k cosine),
+`SAVE_STRATEGY=steps SAVE_STEPS=1000`, `GC=False`, `DATALOADER_PIN_MEMORY=False`, `LOGSTEP=1`,
+`PAIR_ORDER_MODE=bucket`, `PAIR_ORDER_BUCKET_FILE=X/order_band2_8k_s{42,44}.npy`.
+Precisions: BF16 = HiF8 off; CTS-168 = `HIF8=cts HIF8_IGNORE=lm_head,o_proj`;
+CTS-196 = `HIF8=cts HIF8_IGNORE=lm_head`. The s42/s44 order files were built 2026-12-15 00:02
+with their seed-aligned key arrays: `keys_s42.npy` is `keys.npy`, and `keys_s43.npy` /
+`keys_s44.npy` match `keys[inv_p42[p_s]]` for the dataset's `torch.randperm` order generators
+(`p_s = randperm(768000, generator=seed s)`). `validate_bucket_order.py` passes for all three
+band-2 orders: median within-batch key range 1.784, p90 1.912, all-low batches 9.0 %,
+single-band batches 0 %.
+
+**Execution matrix and rank status.** Run root `RUNS=/mnt/sfs_turbo/lmc/runs/precision_20261215`;
+launcher `OPS/run_band2_queue_20261215.sh <a51|a54>`; logs `OPS/band2_queue_{a51,a54}.log`,
+`OPS/q_pt_<arm>.out`, and `OPS/q_resume_pt_cts196_mb12_band2_s43_o42.out`. Times are CST.
+
+| Rank | Arm | Run dir under `RUNS/precision_20261215/` | Status | Node / window (CST) |
+|---:|---|---|---|---|
+| 1 | 43/42 BF16, 4k | `pt_bf16_mb12_band2_s43_o42` | DONE (PASS) | a51, 00:03:25–02:57:07 |
+| 2 | 43/42 CTS-168, 4k | `pt_cts168_mb12_band2_s43_o42` | DONE (PASS) | a54, 00:03:26–02:51:39 |
+| 3 | 43/42 CTS-196, 4k | `pt_cts196_mb12_band2_s43_o42` | DONE (PASS, resumed) | a51, 05:49:58–08:11:18 killed; 08:28:34–09:15:39 resumed |
+| 4 | 43/42 8k resume, BF16 | — | OPEN — not launched | — |
+| 5 | 43/42 8k resume, CTS-168 | — | OPEN — not launched | — |
+| 6 | 43/44 BF16, 4k | `pt_bf16_mb12_band2_s43_o44` | DONE (PASS) | a51, 02:57:11–05:49:54 |
+| 7 | 43/44 CTS-168, 4k | `pt_cts168_mb12_band2_s43_o44` | DONE (PASS) | a54, 02:51:43–05:39:00 |
+| 8 | 43/44 CTS-196, 4k | `pt_cts196_mb12_band2_s43_o44` | DONE (PASS) | a54, 05:39:04–08:28:26 |
+| 9 | 43/45 or 43/50, 4k | — | OPEN — 4th arm skipped (after 05:50 cutoff) | — |
+
+**Validation.** Every completed arm reached 4,000/4,000 steps with `TRAIN_EXIT=0`,
+`samples=768000`, the expected `量化 168/196 个 Linear` line (`未量化 329/301`), a
+`checkpoint-4000` directory and two root `model-*.safetensors` shards. The cts196/o42 arm
+required a resume: its first attempt was SIGKILLed at step 3278 on a51 after
+`checkpoint-3000` (wrapper `rc=0`, log `TRAIN_EXIT=1`, no root export; queue wrote
+`pt_cts196_mb12_band2_s43_o42_NEEDS_ATTENTION`); a manual resume from `checkpoint-3000` ran
+3001→4000 (44:48) and finished `TRAIN_EXIT=0` at 09:15:39. The loss series is continuous across
+3000→3001. The 4th arms (`bf16 o45` on a51, `cts168 o45` on a54) were skipped by the 05:50
+cutoff on both nodes.
+
+**Results — 4k EMA.** Definitions: per-step training loss from `trainer_state.json`;
+`EMA α=0.99, E1=L1`; `EMA α=0.9, E1=L1`; tail-100 is the mean of steps 3901–4000. The 43/43 rows
+are the existing band-2 anchors (BF16 and CTS-196 from 2026-12-13; CTS-168 from 2026-12-14), not
+re-run: `RUNS/band_20261213/pt_bf16_mb12_band2_s43_o43`,
+`RUNS/band_20261213/pt_cts196_mb12_band2_s43_o43`,
+`RUNS/precision_20261214/pt_cts168_mb12_band2_s43_o43`. `EMA 0.99 @4k` reproduces the anchors at
+BF16 1.313728, CTS-168 1.317280, CTS-196 1.407499.
+
+| Order | Precision | EMA 0.99 @4k | EMA 0.9 @4k | Tail-100 |
+|---:|---|---:|---:|---:|
+| 42 | BF16 | 1.406407 | 1.390902 | 1.4063 |
+| 42 | CTS-168 | 1.316795 | 1.298832 | 1.3155 |
+| 42 | CTS-196 | 1.406751 | 1.391375 | 1.4067 |
+| 43 | BF16 (anchor) | 1.313728 | 1.301327 | 1.3115 |
+| 43 | CTS-168 (anchor) | 1.317280 | 1.304285 | 1.3152 |
+| 43 | CTS-196 (anchor) | 1.407499 | 1.398024 | 1.4075 |
+| 44 | BF16 | 1.409275 | 1.392212 | 1.4107 |
+| 44 | CTS-168 | 1.333426 | 1.315412 | 1.3342 |
+| 44 | CTS-196 | 1.401146 | 1.382597 | 1.4024 |
+
+**Paired against BF16 at the same order.** `ΔEMA = EMA(CTS) − EMA(BF16)`; `rel of EMA =
+ΔEMA/EMA(BF16)`; `raw signed` = mean `(L_cts − L_bf16)/L_bf16` and `raw abs` = mean
+`|L_cts − L_bf16|/|L_bf16|` over steps 1–4000; `EMA of rel` is the α=0.99 EMA of the per-step
+relative difference over steps 1–4000; `exp(Δ)−1` is in percent. At α=0.9 the relative shifts are
+the same: o42 −6.62 % / +0.03 %, o43 +0.23 % / +7.43 %, o44 −5.52 % / −0.69 % (168/196). Over
+steps 2001–4000 the signed raw shifts are −5.01 / +0.08 / +0.25 / +5.66 / −4.19 / −0.27 %.
+
+| Order | Pair | ΔEMA (nats) | rel of EMA | exp(Δ)−1 | raw signed | raw abs | EMA of rel |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 42 | CTS-168 − BF16 | −0.089611 | −6.37 % | −8.57 % | −3.20 % | 3.28 % | −6.38 % |
+| 42 | CTS-196 − BF16 | +0.000345 | +0.025 % | +0.034 % | +0.11 % | 0.43 % | +0.027 % |
+| 43 | CTS-168 − BF16 | +0.003552 | +0.27 % | +0.36 % | +0.22 % | 0.56 % | +0.27 % |
+| 43 | CTS-196 − BF16 | +0.093771 | +7.14 % | +9.83 % | +3.71 % | 3.77 % | +7.15 % |
+| 44 | CTS-168 − BF16 | −0.075848 | −5.38 % | −7.30 % | −2.40 % | 2.70 % | −5.40 % |
+| 44 | CTS-196 − BF16 | −0.008129 | −0.58 % | −0.81 % | −0.08 % | 0.50 % | −0.57 % |
+
+**Reading.**
+
+- **BF16 is the order-sensitive arm.** Across o42/o43/o44 it spans 1.3137–1.4093 (0.0955 nats).
+  Order 43 is the unique low draw; o42 and o44 land at the same high level (~1.406–1.409).
+- **CTS-168 and CTS-196 are much more order-stable at two separate levels.** CTS-168 spans
+  1.3168–1.3334 (0.0166 nats); CTS-196 spans 1.4011–1.4075 (0.0064 nats). They do not track
+  BF16's order draw; they sit near the two BF16 levels instead.
+- **Per order, one HiF8 arm matches BF16 closely at 4k:** o42 CTS-196 (+0.025 % rel of EMA),
+  o43 CTS-168 (+0.27 %), o44 CTS-196 (−0.58 %); the match holds at α=0.9 and over 2k–4k.
+  Which arm matches is order-dependent, so no single fixed HiF8 recipe tracks BF16 across all
+  three draws. The o43 `168 tracks BF16` pairing is the draw where BF16 happens to be low; at
+  o42/o44 BF16 joins the high band occupied by CTS-196.
+- **Trajectory split.** All arms are within ~0.01 nats through step 500. Same-trajectory pairs
+  (o43 BF16/CTS-168; o42/o44 BF16/CTS-196) stay within ~0.005 nats per 200-step block;
+  different-trajectory pairs drift from ~600–800 steps onward (o42 CTS-168−BF16: −0.011 at
+  600–800, −0.049 at 1800–2000; o43 CTS-196−BF16: +0.017 at 600–800, +0.054 at 1800–2000).
+- **Band-2 context.** Relative to the ungrouped weights-43 cells, band 2 lowers BF16 by ~0.095
+  nats at both o42 (1.5018 → 1.4064) and o43 (1.4103 → 1.3137), preserving the o42−o43 gap
+  (+0.0915 vs +0.0927). For CTS-196 it removes the ungrouped o42/o43 gap (1.4458 vs 1.5077 →
+  1.4068 vs 1.4075).
+- **No PDMS claim.** These are 4k training-loss results. Per §9, 4k loss does not rank 8k PDMS
+  across orderings (band 0.001 vs band 2 BF16 differed 0.073 nats at 4k but 12.4 pd at 8k). The
+  only PDMS tracking evidence remains the single 43/43 8k pair: CTS-168 −0.84 pd, CTS-196
+  −15.58 pd versus BF16.
+
+**Open items (rank 4–5, rank 9 and follow-ups).**
+
+- **Ranks 4–5 — 43/42 8k resumes (BF16, CTS-168):** not launched. The original gate expected
+  BF16 o42 in the low-loss band; the 4k result is 1.4064 (high band, matching CTS-196), and the
+  CTS-168 arm is at 1.3168. Decide whether the next spend is an 8k resume of one new order to get
+  an 8k endpoint, or 4k PDMS evals first.
+- **Rank 9 — 43/45 or 43/50 4k:** skipped at the 05:50 cutoff on both nodes. Remains open if a
+  third order draw is needed to test whether o42/o44 are representative high draws (n=3 order
+  draws at one weights seed is not a distribution).
+- **PDMS for the six new checkpoint-4000s:** not run. This is the direct test of whether the 4k
+  loss-level matches translate to PDMS, in particular whether CTS-196 tracks BF16 PDMS at o42/o44
+  as CTS-168 did at o43. Note that at o43 the 4k PDMS for CTS-168 was +7.00 pd over BF16 while
+  the 8k endpoint was −0.84 pd, so 4k PDMS is not a substitute for 8k.
+- **8k endpoints for the new cells and further controls:** no 8k runs for o42/o44; all new cells
+  are weights seed 43 only; band 2 only. Also still open from §10/2026-12-14: a second weights
+  seed/order for CTS-168, 168 at band 0.001, and which of the 28 excluded `o_proj` layers matter.
+
+## 2026-12-16 — NAVSIM SFT from band-2 43/43 8k checkpoints: BF16 vs CTS-168 (PASS)
+
+Overnight run on a52/a53 (reserved 02:00–05:00 CST): SFT 4,000 steps on NAVSIM from the two
+band-2 43/43 8k pretrain exports, then full navtest (12,146 scenes). Both arms completed by
+04:12:30 CST, before the 05:15 deadline. There were no failures, no retry, and no manual
+recovery after the 02:00 gate.
+
+**Recipe.** Inits are the 8k exports (`global_step: 8000`):
+- a52 BF16: `RUNS/band_20261213/pt_bf16_mb12_band2_s43_o43`
+- a53 CTS-168: `RUNS/precision_20261214/pt_cts168_mb12_band2_s43_o43`
+
+SFT: `navsim2va_ross`, `navsim_emu_vla_256_144_trainval_pre_1s.pkl`, 4,000 steps, bs 6 × 8 = 48,
+ga 1, `scripts/sft/zero2.json`, lr 1e-5, warmup 200, cosine, wd 0.001, `GC=False`, `SEED=43`,
+`LOGSTEP=1`, deterministic, dropout removed. Precision matches init: a52 `HIF8=` off (BF16);
+a53 `HIF8=cts`, `HIF8_IGNORE=lm_head,o_proj` (`量化 168 个 Linear`; `HIF8_INTERVAL=10`, unused by
+CTS). Each node ran a 20-step smoke (`TRAIN_EXIT=0`), then SFT, then `ckcheck` (1569 tensors /
+2 shards / 6.77 GB), then full navtest via `eval_concurrent_inference_serial_score.sh` (8 NPUs,
+concurrent inference, serialized scoring lock).
+
+Launcher: `OPS/run_sft4k_band2_8k_node.sh <a52|a53> <bf16|cts168>`; the earlier a51-only script
+`OPS/run_sft4k_band2_8k_a51.sh` was stopped before its gate and never ran. Run dirs:
+`/mnt/sfs_turbo/zyc/drivevla-w0-zyc/runs/sft_b2_8k_bf16` and `.../sft_b2_8k_cts168`; eval tags
+`sft_b2_8k_bf16`, `sft_b2_8k_cts168`; markers `OPS/sft_b2_8k_{bf16,cts168}.pdms`.
+
+**Execution matrix.** Times are CST.
+
+| Node | Arm | 8k init | SFT window | Eval window | PDMS | Scenes / json |
+|---|---|---|---|---:|---:|---|
+| a52 | BF16 | `band_20261213/pt_bf16_mb12_band2_s43_o43` | 02:03:03–03:43:17 | 03:43:21–04:06:57 | **0.852405** | 12,146 / 36,438 |
+| a53 | CTS-168 | `precision_20261214/pt_cts168_mb12_band2_s43_o43` | 02:02:58–03:46:23 | 03:46:27–04:12:30 | **0.850484** | 12,146 / 36,438 |
+
+Both SFTs: 4000/4000 steps, `TRAIN_EXIT=0`, `ckcheck` pass; a53 logs `量化 168 个 Linear`.
+Gate reached 02:00:00; NPUs were free at 02:00:47/02:00:48 and smoke passed at 02:02:58/02:03:02.
+
+**Result.**
+
+| Pair | PDMS | Δ (pd) | rel |
+|---|---:|---:|---:|
+| BF16 SFT (a52) | **0.852405** | — | — |
+| CTS-168 SFT (a53) | **0.850484** | **−0.19 pd** | **−0.23 %** |
+| BF16 band-2 8k zero-shot (reference) | 0.638697 | — | — |
+| CTS-168 band-2 8k zero-shot (reference) | 0.630253 | −0.84 pd | −1.32 % |
+| Old BF16 PT → CTS-168 SFT (5e-5 family, reference) | 0.854346 vs 0.854730 | −0.04 pd | −0.045 % |
+| Old CTS-168 PT → CTS-168 SFT (5e-5 family, reference) | 0.826256 vs 0.854730 | −2.85 pd | −3.33 % |
+
+**Reading.** With `o_proj` excluded (168 vs 196), tracking holds through the full 8k band-2 chain:
+CTS-168 is −0.19 pd below BF16 after SFT, inside the ≤2-pd bar and essentially tied. The 8k
+zero-shot pair (−0.84 pd) and the old BF16-pretrain→CTS-168-SFT tie (−0.04 pd) point the same
+way. The old 5e-5 CTS-168→CTS-168 chain lost −2.85 pd; the new band-2 8k chain loses only
+−0.19 pd, so the prior full-chain penalty did not reappear here. This is n=1 seed/order (43/43)
+at the band-2 8k checkpoint, and it is the first NAVSIM SFT endpoint from the band-2 43/43 pair.
+
+**Not established / open.**
+- CTS-196 SFT from its band-2 43/43 8k anchor was not run (the deferred control); this batch has
+  BF16 and CTS-168 only.
+- Order/weight replication: o42/o44 still have only 4k pretrain checkpoints (no 8k resume, no
+  SFT), and there is no second weights seed.
+- Sub-metric decomposition of the SFT PDMS pair is not recorded here (PDMS only).
+- The 2026-12-15 4k loss table and its ranks 4–5 / rank 9 open items remain as listed there.
+
+**Operational.** The recurring 20-minute monitor
+`scheduled-task:71cf55bd-d395-4f0c-a604-6087a7b3d93b` watched both nodes, saw both arms
+complete by 04:12:30, and was disabled. Logs: `OPS/sft_b2_8k_a52.log`, `OPS/sft_b2_8k_a53.log`,
+`OPS/a52_sft_b2_8k_bf16.out`, `OPS/a53_sft_b2_8k_cts168.out`; eval outputs and PDMS markers are
+under `OPS/`.
