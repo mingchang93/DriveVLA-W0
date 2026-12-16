@@ -4826,12 +4826,67 @@ way. The old 5e-5 CTS-168→CTS-168 chain lost −2.85 pd; the new band-2 8k cha
 −0.19 pd, so the prior full-chain penalty did not reappear here. This is n=1 seed/order (43/43)
 at the band-2 8k checkpoint, and it is the first NAVSIM SFT endpoint from the band-2 43/43 pair.
 
+**Training-loss EMA0.9 relative error.** From each run's `trainer_state.json` per-step loss.
+Definition: `EMA_1 = L_1`, `EMA_t = 0.9 * EMA_{t-1} + 0.1 * L_t`; `rel of EMA` at step t is
+`(EMA0.9_CTS168(t) - EMA0.9_BF16(t)) / EMA0.9_BF16(t)`. The 4k SFT segment uses
+`sft_b2_8k_{bf16,cts168}` steps 1–4000; the full chain concatenates the 8k pretrain series
+(steps 1–8000) with SFT (steps 1–4000), continuing the EMA across the 8000→8001 boundary
+(12,000 steps total). `post-warmup` is the mean over steps 201–L; `endpoint` is step L;
+`EMA of raw rel` is `EMA0.9[(L_cts - L_bf16) / L_bf16]`, not the same quantity as `rel of EMA`.
+
+| Segment | Steps | signed mean rel of EMA | abs mean | post-warmup mean | endpoint | min … max | EMA of raw rel mean / endpoint |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| SFT 4k | 4,000 | +0.9316 % | 0.9575 % | +0.9770 % | +1.4844 % | −1.8096 … +2.1781 % | +0.9390 % / +1.4827 % |
+| 8k pretrain (context) | 8,000 | +0.3461 % | 0.3670 % | +0.3579 % | +0.7715 % | −0.5470 … +1.0645 % | +0.3490 % / +0.7645 % |
+| 8k + 4k full chain | 12,000 | +0.5428 % | 0.5624 % | +0.5539 % | +1.4844 % | −1.0645 … +2.1781 % | +0.5476 % / +1.4827 % |
+
+Raw per-step relative differences (no EMA): SFT 4k signed mean +0.9464 %, abs mean 1.1929 %;
+full chain signed mean +0.5487 %, abs mean 0.8090 %. The 4k endpoint matches the full chain
+because the 8k prefix's EMA0.9 decays to ~0 by step 12,000. For reference at α=0.99, the mean
+`rel of EMA` is +0.8479 % (4k SFT) and +0.5289 % (full chain), both endpoint +1.4870 %.
+
+**Final PDMS sub-metrics.** Means ×100 over the 12,146 scenes from each eval's score CSV
+(`exp/eval_sft_b2_8k_{bf16,cts168}_full/<timestamp>/<timestamp>.csv`); `Δ` is CTS-168 − BF16
+in percentage points. As noted in §9, PDMS is rebuilt by the simulator and the component means
+do not multiply back to PDMS (DDC also has weight 0 in `PDMScorerConfig`).
+
+| Metric | BF16 SFT | CTS-168 SFT | Δ (pp) |
+|---|---:|---:|---:|
+| **PDMS** (`score`) | **85.2405** | **85.0484** | **−0.1921** |
+| NC `no_at_fault_collisions` | 98.1764 | 98.1311 | −0.0453 |
+| DAC `drivable_area_compliance` | 93.8334 | 93.6111 | −0.2223 |
+| DDC `driving_direction_compliance` | 98.0611 | 97.9335 | −0.1276 |
+| EP `ego_progress` | 78.9798 | 78.7836 | −0.1962 |
+| TTC `time_to_collision_within_bound` | 94.5249 | 94.4261 | −0.0988 |
+| Comfort | 100.0000 | 100.0000 | 0.0000 |
+
+**Trajectory and event metrics.** `metrics7.py` over the same 12,146 scenes' `json_output`
+dumps: 8 predicted 0.5 s increments composed in the ego frame; `head` is mean_t `|Δθ|` (deg),
+`LDist` is mean_t `|Δx|` (m); `AgentColl` is 100 × the fraction of scenes with
+`no_at_fault_collisions == 0.0` (agent-only, not `100 − mean NC`); `LaneCross` is 100 × the
+fraction with `drivable_area_compliance < 0.5`.
+
+| Metric | BF16 SFT | CTS-168 SFT | Δ (CTS−BF16) | Paired stat |
+|---|---:|---:|---:|---:|
+| ADE (m) | 0.8262 | 0.8213 | −0.0050 | t = −0.97 |
+| FDE (m) | 1.7747 | 1.7846 | +0.0099 | t = +0.84 |
+| Head error (deg) | 1.5670 | 1.5919 | +0.0249 | t = +1.50 |
+| LDist (m) | 0.7489 | 0.7412 | −0.0077 | t = −1.53 |
+| AgentColl (%) | 1.696 (206 scenes) | 1.704 (207 scenes) | +0.008 pp | McNemar p = 1.0000 |
+| LaneCross (%) | 6.167 | 6.389 | +0.222 pp | McNemar p = 0.3497 |
+
+Supplementary columns from the same dump: headF 2.7061 vs 2.7706 deg (+0.0645, t +1.80),
+LDistF 1.5632 vs 1.5631 m (−0.0001, t −0.01), lat 0.2147 vs 0.2174 m (+0.0027, t +1.33),
+latF 0.5344 vs 0.5432 m (+0.0088, t +1.57), latBias −0.0055 vs −0.0011 m (+0.0043, t +1.65),
+HBColl 0.000 % both (no predicted deceleration ≥3 m/s² in a collision scene). No trajectory or
+event comparison reaches |t| = 2 or McNemar p < 0.3; the sub-metric and raw-trajectory splits
+are consistent with the two SFT arms being tied at this seed/order.
+
 **Not established / open.**
 - CTS-196 SFT from its band-2 43/43 8k anchor was not run (the deferred control); this batch has
   BF16 and CTS-168 only.
 - Order/weight replication: o42/o44 still have only 4k pretrain checkpoints (no 8k resume, no
   SFT), and there is no second weights seed.
-- Sub-metric decomposition of the SFT PDMS pair is not recorded here (PDMS only).
 - The 2026-12-15 4k loss table and its ranks 4–5 / rank 9 open items remain as listed there.
 
 **Operational.** The recurring 20-minute monitor
