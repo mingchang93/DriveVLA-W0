@@ -28,6 +28,11 @@ class ModelArguments:
     # DTS（延迟缩放）的刷新间隔：每 interval 步重算一次 amax 并刷新 scale，
     # 其余步复用缓存的 scale。仅在 --hif8 dts 时生效；cts 每步现算，与它无关。
     hif8_interval: int = field(default=10)
+    # MXFP8 量化（直接导入 FSDPTurbo 包）："" 关闭；"e4m3" / "hybrid"
+    # （hybrid = 激活/权重 e4m3，梯度 e5m2）。与 --hif8 互斥。
+    mxfp8: str = field(default="")
+    mxfp8_apply: str = field(default="model.language_model.layers.")
+    mxfp8_ignore: str = field(default="lm_head,o_proj")
     # 阶段开关:True=阶段一(联合损失,带扩散世界模型);False=阶段二(只动作损失)
     enable_world_model: bool = field(default=True)
 

@@ -71,6 +71,8 @@ HIF8=${HIF8:-}                      # 空=bf16 基线臂；cts=HiF8 current-tens
 HIF8_INTERVAL=${HIF8_INTERVAL:-10}   # DTS 的 amax 刷新间隔，仅 --hif8 dts 生效。
 # 之前漏传这个参数，--hif8 dts 会用代码默认间隔而不是 10，等于跑了另一个配置。
 HIF8_IGNORE=${HIF8_IGNORE:-lm_head,o_proj}   # 168 = 客户规格（排除 lm_head + o_proj）
+MXFP8=${MXFP8:-}                     # 空=off；e4m3 / hybrid = FSDPTurbo MXFP8 臂（与 HIF8 互斥）
+MXFP8_IGNORE=${MXFP8_IGNORE:-lm_head,o_proj}  # 与 HiF8 同一套客户规格
 LOGSTEP=${LOGSTEP:-1}
 PIN_MEMORY=${DATALOADER_PIN_MEMORY:-True}
 DS=${DS:-scripts/sft/zero1.json}   # 与 SFT 同档位；ZeRO-0 在 mb12 下显存放不下
@@ -91,7 +93,10 @@ CAM=${CAM:-/mnt/sfs_turbo/datasets/nuplan-v1.1/images}
 
 cd "$ROOT" || exit 1
 source /mnt/sfs_turbo/lmc/venv-hif8/bin/activate
-export PYTHONPATH="$ROOT:$ROOT/reference/Qwen2.5-VL/qwen-vl-finetune"
+if [ -z "${FSDP_TURBO_PATH:-}" ]; then
+  if [ -d /opt/FSDPTurbo/fsdp_turbo ]; then FSDP_TURBO_PATH=/opt/FSDPTurbo; else FSDP_TURBO_PATH=/mnt/sfs_turbo/lmc/FSDPTurbo; fi
+fi
+export PYTHONPATH="$ROOT:$ROOT/reference/Qwen2.5-VL/qwen-vl-finetune:$FSDP_TURBO_PATH"
 export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 # a52 上还有 zhaobo / wy / lh / k8s 的容器，给本作业一个独立的 HCCL 端口段，
 # 避免撞端口（HiF8 阶段踩过：两个作业共用默认段会在 HcclBroadcast 直接失败）。
@@ -160,6 +165,8 @@ torchrun --nproc_per_node="$NPROC" --master_port=${PORT:-23493} utils/train_qwen
   --hif8 "$HIF8" \
   --hif8_ignore "$HIF8_IGNORE" \
   --hif8_interval "$HIF8_INTERVAL" \
+  --mxfp8 "$MXFP8" \
+  --mxfp8_ignore "$MXFP8_IGNORE" \
   --data_path "$DATA" \
   --data_root "$CAM" \
   "${DATA_ARGS[@]}" \

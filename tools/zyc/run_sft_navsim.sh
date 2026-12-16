@@ -54,6 +54,7 @@ MODEL=${MODEL:-/mnt/sfs_turbo/models/Qwen3-VL-2B-Instruct}   # 骨干
 #   其他     -> Qwen2_5_VLForConditionalGenerationROSS + flash_attention_2
 HIF8=${HIF8:-}                      # 空=bf16 基线臂；cts=HiF8 current-tensor-scaling
 HIF8_INTERVAL=${HIF8_INTERVAL:-10}   # DTS 的刷新间隔，仅 --hif8 dts 时生效
+MXFP8=${MXFP8:-}                     # 空=off；e4m3 / hybrid = FSDPTurbo MXFP8 臂（与 HIF8 互斥）
 SEED=${SEED:-42}                     # 同配置换种子可测 run-to-run 噪声底
 # 重计算开关。默认 False —— 用户决定预训练与 SFT 从现在起都关重计算。
 # 关掉快 8.7%（实测 3.134 -> 2.863 s/步），HBM 32% -> 68%，仍有余量。
@@ -65,10 +66,14 @@ HIF8_IGNORE=${HIF8_IGNORE:-lm_head,o_proj}   # 决定量化数量：
 #   lm_head,o_proj           -> 168   客户规格基线
 #   lm_head,down_proj        -> 168   swapDownO，bf16 预算从 o_proj 换到 down_proj
 #   lm_head,o_proj,down_proj -> 140   偏差最低，量化率 71%
+MXFP8_IGNORE=${MXFP8_IGNORE:-lm_head,o_proj}   # 口径同 HIF8_IGNORE
 
 cd "$ROOT" || exit 1
 source /mnt/sfs_turbo/lmc/venv-hif8/bin/activate
-export PYTHONPATH="$ROOT:$ROOT/reference/Qwen2.5-VL/qwen-vl-finetune"
+if [ -z "${FSDP_TURBO_PATH:-}" ]; then
+  if [ -d /opt/FSDPTurbo/fsdp_turbo ]; then FSDP_TURBO_PATH=/opt/FSDPTurbo; else FSDP_TURBO_PATH=/mnt/sfs_turbo/lmc/FSDPTurbo; fi
+fi
+export PYTHONPATH="$ROOT:$ROOT/reference/Qwen2.5-VL/qwen-vl-finetune:$FSDP_TURBO_PATH"
 export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 
 # ── 确定性：必须在 torchrun 之前 export ──
@@ -107,6 +112,7 @@ echo "  卡数 $NPROC · bs $BS · ga $GA · 全局 batch $((BS*NPROC*GA)) · $S
 echo "  数据 $DATA" | tee -a "$OUT/train.log"
 echo "  backbone $MODEL" | tee -a "$OUT/train.log"
 echo "  hif8=${HIF8:-off} ignore=$HIF8_IGNORE interval=$HIF8_INTERVAL seed=$SEED" | tee -a "$OUT/train.log"
+echo "  mxfp8=${MXFP8:-off} ignore=$MXFP8_IGNORE seed=$SEED" | tee -a "$OUT/train.log"
 echo "  确定性 HCCL_DETERMINISTIC=$HCCL_DETERMINISTIC INF_NAN_MODE_ENABLE=$INF_NAN_MODE_ENABLE PYTHONHASHSEED=$PYTHONHASHSEED" | tee -a "$OUT/train.log"
 
 
@@ -120,6 +126,8 @@ torchrun --nproc_per_node="$NPROC" --master_port="$PORT" utils/train_qwen_vla.py
   --hif8 "$HIF8" \
   --hif8_ignore "$HIF8_IGNORE" \
   --hif8_interval "$HIF8_INTERVAL" \
+  --mxfp8 "$MXFP8" \
+  --mxfp8_ignore "$MXFP8_IGNORE" \
   --actions_format fast --action_dim 3 \
   --enable_world_model True \
   --cur_frame_idx 3 --future_nums 8 --use_previous_actions True \

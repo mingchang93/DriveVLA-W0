@@ -345,6 +345,13 @@ def setup_vla_model_and_tokenizer(model_args, training_args):
     # 还没包装模型。替换只改 nn.Linear 的 forward 走法，Parameter 对象不变，
     # 所以分片、优化器参数组、ckpt 保存都照旧。
     _hif8 = str(getattr(model_args, "hif8", "") or "").lower()
+    _mxfp8 = str(getattr(model_args, "mxfp8", "") or "").lower()
+    if _hif8 and _mxfp8:
+        raise ValueError("--hif8 与 --mxfp8 互斥：收到 hif8=%r mxfp8=%r" % (_hif8, _mxfp8))
+
+    def _csv(v):
+        return tuple(x.strip() for x in str(v).split(",") if x.strip())
+
     if _hif8:
         if _hif8 not in ("cts", "dts"):
             raise ValueError("--hif8 只支持 cts / dts，收到 %r" % _hif8)
@@ -359,8 +366,6 @@ def setup_vla_model_and_tokenizer(model_args, training_args):
             _dts_state = None
         if not hif8_available():
             raise RuntimeError("torch_npu 缺 hifloat8 / npu_dynamic_quant / npu_quant_matmul")
-        def _csv(v):
-            return tuple(x.strip() for x in str(v).split(",") if x.strip())
         _apply = _csv(getattr(model_args, "hif8_apply", "model.language_model.layers."))
         _ignore = _csv(getattr(model_args, "hif8_ignore", "lm_head,o_proj"))
         if _hif8 == "dts":
@@ -387,6 +392,29 @@ def setup_vla_model_and_tokenizer(model_args, training_args):
             # 把延迟缩放的实际档位记进日志：interval / 采样步数 / 历史长度 /
             # 取值方式 / 量化点数（每个 Linear 三个点：x、w、grad）
             rank0_print("[HiF8-DTS] %s" % _dts_state())
+    elif _mxfp8:
+        from models.quant.mxfp8 import convert_to_mxfp8 as _convert, mxfp8_available
+        if not mxfp8_available():
+            raise RuntimeError(
+                "MXFP8 不可用：需要可导入的 fsdp_turbo 包以及 torch_npu 的 "
+                "npu_dynamic_mx_quant_with_dual_axis / npu_quant_matmul / float8_e8m0fnu")
+        _apply = _csv(getattr(model_args, "mxfp8_apply", "model.language_model.layers."))
+        _ignore = _csv(getattr(model_args, "mxfp8_ignore", "lm_head,o_proj"))
+        _conv, _skipped = _convert(model, apply=_apply, ignore=_ignore, quant_format=_mxfp8)
+        rank0_print("[MXFP8] 模式 %s：量化 %d 个 Linear（未量化 %d 个）"
+                    % (_mxfp8, len(_conv), len(_skipped)))
+        rank0_print("[MXFP8] 范围 apply=%s ignore=%s" % (list(_apply), list(_ignore)))
+        _expect = {("lm_head",): 196,
+                   ("lm_head", "o_proj"): 168,
+                   ("lm_head", "down_proj"): 168,
+                   ("lm_head", "o_proj", "down_proj"): 140}.get(tuple(_ignore))
+        if _expect is not None and len(_conv) != _expect:
+            rank0_print("[MXFP8] 注意：量化层数 %d != 预期 %d，请核对范围"
+                        % (len(_conv), _expect))
+        elif _expect is not None:
+            rank0_print("[MXFP8] 数量自检通过：%d 个（符合该 ignore 组合的预期）" % _expect)
+        if _conv:
+            rank0_print("[MXFP8] 首/末: %s | %s" % (_conv[0], _conv[-1]))
     else:
         rank0_print("[HiF8] 未启用（bf16 基线臂）")
     
