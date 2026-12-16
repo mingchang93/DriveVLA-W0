@@ -4894,3 +4894,69 @@ are consistent with the two SFT arms being tied at this seed/order.
 complete by 04:12:30, and was disabled. Logs: `OPS/sft_b2_8k_a52.log`, `OPS/sft_b2_8k_a53.log`,
 `OPS/a52_sft_b2_8k_bf16.out`, `OPS/a53_sft_b2_8k_cts168.out`; eval outputs and PDMS markers are
 under `OPS/`.
+
+## 2026-12-16 — MXFP8 E4M3-168 NAVSIM SFT vs `aligned_bf16` (loss only, no eval)
+
+**Paths.**
+- Run dir: `/mnt/sfs_turbo/zyc/drivevla-w0-zyc/runs/aligned_mxfp8_e4m3_168` (`train.log`,
+  `trainer_state.json`, `driver.out`, two safetensors 4.7G / 1.7G = 6.4G,
+  `model.safetensors.index.json`, config/tokenizer/processor files). No full navtest eval yet.
+- BF16 counterpart: `/mnt/sfs_turbo/zyc/drivevla-w0-zyc/runs/aligned_bf16` (`train.log`,
+  `trainer_state.json`), the 2026-11-12 second-recipe (`aligned` family) base-model NAVSIM SFT.
+- Code: branch `qwen-mxfp8` @ `d37c8eb`, landed at
+  `/mnt/sfs_turbo/lmc/DriveVLA-W0-mxfp8`; container `mxfp8-w0` on ott9-a52 with
+  container-local patched FSDPTurbo at `/opt/FSDPTurbo` (`gdn.py` optional `fla` guard so
+  `fsdp_turbo.ops.npu` registers MX kernels).
+
+**Recipe (aligned with `aligned_bf16`).** `navsim2va_ross`, official trainval pickle
+`/mnt/sfs_turbo/zjj/datasets/DriveVLA-W0/navsim_emu_vla_256_144_trainval_pre_1s.pkl`, base
+`Qwen3-VL-2B-Instruct`, 8 NPUs × bs 6 × ga 1 (gb 48), 4,000 steps, `scripts/sft/zero1.json`,
+lr 1e-5, warmup 200, cosine, wd 0.001, clip 5.0, betas (0.9, 0.95), eps 1e-6, `GC=False`,
+world model on, deterministic, dropout off, seed 42, logging every step.
+
+**MXFP8 quantisation.** FSDPTurbo `MXFP8LinearConfig(quant_format="E4M3")` + `MXLinear`
+(`enable_fsdp_low_precision_all_gather=False`; weight/bias stay ordinary BF16 Parameters):
+dynamic dual-axis block-32 MXFP8 with E8M0 scales via
+`torch_npu.npu_dynamic_mx_quant_with_dual_axis` and `npu_quant_matmul` (`group_sizes=[1,1,32]`);
+applied to `model.language_model.layers.`, ignoring `lm_head,o_proj` → **168 Linear quantised**
+(329 left BF16), count self-check passed.
+
+**Result.** 4000/4000, `TRAIN_EXIT=0`, training completed 2026-12-16 21:48:54 CST;
+`train_runtime = 5923.4965 s` (1 h 38 m 43 s, 1.46 s/it), `train_loss = 2.3838140`,
+final-step loss `1.9009`, final lr `1.71e-12`, epoch `1.8587`. BF16 counterpart:
+`train_runtime = 7214.6975 s` (2 h 00 m 14 s, 1.94 s/it), `train_loss = 2.3811376`,
+final-step loss `1.8703`, epoch `1.8587`. Wall-time differs on different nodes/days; not a
+controlled throughput comparison.
+
+**Loss trajectory A/B.** Definitions: `rel_t = (L_mxfp8 − L_bf16) / L_bf16`;
+`Δ_t = L_mxfp8 − L_bf16` (nats); `EMA_1 = L_1`, `EMA_t = α·EMA_{t−1} + (1−α)·L_t`;
+*rel of EMA* = `(EMA_mxfp8 − EMA_bf16)/EMA_bf16`; *EMA of rel* = `EMA(rel_t)`;
+post-warmup is steps 201–4000.
+
+| Metric | signed mean | abs mean | ratio | post-warmup | endpoint (4000) | range |
+|---|---:|---:|---:|---:|---:|---:|
+| Raw per-step rel | **+0.2297 %** | **0.6727 %** | 2.93 | — | +1.6361 % | −2.9397 … +3.3085 % |
+| Rel of EMA α=0.90 | **+0.2201 %** | 0.3106 % | 1.41 | +0.2515 % | +0.7903 % | −1.8838 … +1.0328 % |
+| Rel of EMA α=0.99 | **+0.1396 %** | 0.2887 % | 2.07 | +0.2083 % | +0.4412 % | −1.6181 … +0.4945 % |
+| EMA of rel α=0.90 | +0.2244 % | 0.3125 % | — | — | +0.7992 % | −1.8877 … +1.0523 % |
+| EMA of rel α=0.99 | +0.1800 % | 0.2851 % | — | — | +0.4480 % | −1.6192 … +0.4999 % |
+
+Raw mean `Δ = +0.002676` nats (`exp(Δ)−1 = +0.2680 %`); mean `train_loss` 2.383814 vs
+2.381138. EMA α=0.9 mean `Δ_EMA = +0.001998` (`exp−1 = +0.2000 %`); α=0.99 mean
+`Δ_EMA = −0.004638`, endpoint `+0.007820`. Final-step: 1.9009 vs 1.8703 (+0.0306 nats,
++1.6361 % rel, `exp(Δ)−1 = +3.1073 %`) — noisier than the smoothed endpoint. Raw signs:
+MXFP8 higher 2453/4000, lower 1535, equal 12; median +0.2190 %, IQR −0.3039 … +0.7622 %,
+p5 −1.1275 %, p95 +1.5661 %.
+
+**Trajectory shape.** MXFP8 starts lower (step 1: 18.146 vs 18.4337, −1.56 %), crosses to
+≈0 by ~step 500–600, then drifts slightly positive; 500-step mean Δ (nats):
+1–500 −0.0105, 501–1000 +0.0064, 1001–1500 +0.0028, 1501–2000 +0.0001,
+2001–2500 +0.0029, 2501–3000 +0.0057, 3001–3500 +0.0067, 3501–4000 +0.0073.
+The abs/signed ratio (2.93 raw, 1.41 at α=0.9) shows batch noise dominates instantaneous
+per-step gaps; the smoothed bias is small and positive.
+
+**Not established / open.** Loss-only comparison (single seed/order); no full navtest eval
+has been run for `aligned_mxfp8_e4m3_168` yet, so no PDMS comparison. The checkpoint is saved
+in the run dir listed above with the same processor-file set as `aligned_bf16`; eval will
+need the usual processor config hydration before scoring. All a52 NPUs were released and the
+host guard was stopped after training.
