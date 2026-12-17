@@ -5105,6 +5105,27 @@ seed 42, deterministic, dropout removed, `DATALOADER_PIN_MEMORY=False`, logging 
   `/mnt/sfs_turbo/zyc/drivevla-w0-zyc/runs/aligned_mxfp8_e4m3_168`) was loss-only with no
   full navtest eval.
 
+**PDMS sub-metrics.** Means x100 over the same 12,146 valid scenes from each eval's score
+CSV (`exp/eval_aligned_bf16_full/2026.11.12.20.09.06/2026.11.12.20.15.24.csv` and
+`exp/eval_aligned_mxfp8_hybrid_168_full/2026.12.17.07.18.08/2026.12.17.07.23.17.csv`).
+Delta is MXFP8 hybrid-168 minus BF16 aligned in percentage points.
+
+| Metric | BF16 aligned | MXFP8 hybrid-168 | Delta (pp) |
+|---|---:|---:|---:|
+| **PDMS** (`score`) | **81.2033** | **80.9193** | **-0.2840** |
+| NC `no_at_fault_collisions` | 97.4271 | 97.3572 | -0.0700 |
+| DAC `drivable_area_compliance` | 90.2766 | 90.1449 | -0.1317 |
+| DDC `driving_direction_compliance` | 96.6903 | 96.5791 | -0.1111 |
+| EP `ego_progress` | 75.3250 | 75.3678 | +0.0427 |
+| TTC `time_to_collision_within_bound` | 92.9853 | 92.4173 | -0.5681 |
+| Comfort | 99.9918 | 99.9835 | -0.0082 |
+
+**Loss trajectory.** `visualizations/loss-trajectories/mxfp8-hybrid168-aligned-vs-bf16.png`
+(same three-panel style as the band-2 figure): EMA 0.99 end 1.7723 (BF16) vs 1.7834
+(MXFP8 hybrid-168), +0.01106 nats / +0.624 % rel; the third panel is relative error computed
+from EMA 0.9 losses, `(EMA0.9_MXFP8 - EMA0.9_BF16) / EMA0.9_BF16`, with mean **+0.463 %**
+over steps 200-4000 and endpoint **+0.751 %**.
+
 **Operational.** Launcher
 `/data2/lmc/ops_mxfp8_hybrid_20261217/run_mxfp8_hybrid_aligned_sft_20261217.sh` on a54
 (tmux `mxfp8-hybrid-aligned` started 13:15:32 CST immediately after container/env prep;
