@@ -4960,3 +4960,106 @@ has been run for `aligned_mxfp8_e4m3_168` yet, so no PDMS comparison. The checkp
 in the run dir listed above with the same processor-file set as `aligned_bf16`; eval will
 need the usual processor config hydration before scoring. All a52 NPUs were released and the
 host guard was stopped after training.
+
+## 2026-12-16/17 — MXFP8 batch: three experiments and BF16 counterparts
+
+Three MXFP8 experiments ran between 2026-12-16 and 2026-12-17: one single-stage NAVSIM SFT
+(E4M3) and two full nuPlan-pretrain -> NAVSIM-SFT chains on hybrid MXFP8 (E4M3 inputs/weights,
+E5M2 gradients). This section records the two hybrid chains and cross-references the E4M3 SFT
+(details in the 2026-12-16 section above). All arms use the same base model
+`/mnt/sfs_turbo/models/Qwen3-VL-2B-Instruct`, quantise 168 Linear layers
+(`apply=model.language_model.layers.`, `ignore=lm_head,o_proj`), and run on ott9-a51/a52 in
+container `mxfp8-w0` with landed repo `/mnt/sfs_turbo/lmc/DriveVLA-W0-mxfp8` (branch
+`qwen-mxfp8`, HEAD `dfa2c27`).
+
+### Summary and BF16 counterparts
+
+| # | MXFP8 experiment | MXFP8 quantisation | MXFP8 run dirs | BF16 counterpart run dirs | BF16 PDMS |
+|---:|---|---|---|---|---:|
+| 1 | `aligned_mxfp8_e4m3_168` — NAVSIM SFT 4,000 steps, no pretrain, seed 42 | E4M3 inputs/weights/grads (single-stage SFT) | `/mnt/sfs_turbo/zyc/drivevla-w0-zyc/runs/aligned_mxfp8_e4m3_168` | `/mnt/sfs_turbo/zyc/drivevla-w0-zyc/runs/aligned_bf16` | 0.81203 |
+| 2 | a51 chain — pre-11-26 recipe, original scene sampler, seed 42: `pt_hybrid168_origscenesampler_s42` -> `sft_hybrid168_origscenesampler_s42` | hybrid (E4M3 inputs/weights, E5M2 grads) | `/data2/lmc/mxfp8_hybrid_20261217/pt_hybrid168_origscenesampler_s42`, `/data2/lmc/mxfp8_hybrid_20261217/sft_hybrid168_origscenesampler_s42` | `/mnt/sfs_turbo/zyc/drivevla-w0-zyc/runs/pt_ptlr5e5` -> `/mnt/sfs_turbo/zyc/drivevla-w0-zyc/runs/sft_ptlr5e5` | 0.854730 |
+| 3 | a52 chain — band-2 43/43 disjoint-2VA, seed 43: `pt_hybrid168_band2_s43_o43` -> `sft_hybrid168_band2_s43_o43` | hybrid (E4M3 inputs/weights, E5M2 grads) | `/data2/lmc/mxfp8_hybrid_20261217/pt_hybrid168_band2_s43_o43`, `/data2/lmc/mxfp8_hybrid_20261217/sft_hybrid168_band2_s43_o43` | `/mnt/sfs_turbo/lmc/runs/band_20261213/pt_bf16_mb12_band2_s43_o43` -> `/mnt/sfs_turbo/zyc/drivevla-w0-zyc/runs/sft_b2_8k_bf16` | 0.852405 |
+
+Counterpart notes:
+- #1: `aligned_bf16` is the 2026-11-12 aligned-family BF16 SFT (same 4,000 steps, bs 6 x 8,
+  `zero1.json`, lr 1e-5, warmup 200, seed 42). `aligned_mxfp8_e4m3_168` has no full navtest
+  eval yet; loss A/B is in the 2026-12-16 section. BF16 PDMS 0.81203.
+- #2: `pt_ptlr5e5` -> `sft_ptlr5e5` is the seed-42 BF16 scene-level chain (8,000-step nuPlan
+  pretrain, gbs 96, lr 5e-5; 4,000-step SFT, gbs 48, lr 1e-5), matching a51's original
+  sampler (`nuplan_pair_sampling=False`) and pre-11-26 recipe. `pt_ptlr5e5` zero-shot navtest
+  PDMS is 0.632253; chain PDMS is 0.854730. Both ran 11-14/11-18, so a small code-version
+  difference versus the 12-17 chain is folded in.
+- #3: the BF16 band-2 43/43 chain is the direct 2026-12-16 counterpart (same
+  `order_band2_8k_s43.npy`, `DATA_SEED=42`, weights/order seed 43, 8,000-step mb12 x 8
+  pretrain -> 4,000-step bs6 x 8 SFT). `pt_bf16_mb12_band2_s43_o43` lives under
+  `/mnt/sfs_turbo/lmc/runs/`, not `zyc/.../runs`; zero-shot pretrain PDMS 0.638697, chain
+  PDMS 0.852405.
+
+### Hybrid chains — recipe and setup
+
+Both hybrid chains:
+- MXFP8 format `hybrid`: E4M3 inputs/weights, E5M2 gradients, block size 32, E8M0 scales,
+  `apply=model.language_model.layers.`, `ignore=lm_head,o_proj` -> **168 Linear quantised**
+  (329 BF16); logs report `[MXFP8] 模式 hybrid` and the count self-check.
+- Pretrain: nuPlan 2VA, 8 NPUs x mb 12 x ga 1 (gbs 96), 8,000 steps, `scripts/sft/zero1.json`,
+  lr 5e-5, wd 0.1, warmup 400, `cosine_with_min_lr` (`min_lr=1e-6`), clip 5.0,
+  betas (0.9, 0.95), eps 1e-6, `GC=False`, `save_strategy=no` (final root export).
+- SFT: NAVSIM 2VA, 8 NPUs x bs 6 x ga 1 (gbs 48), 4,000 steps, `scripts/sft/zero2.json`,
+  lr 1e-5, wd 0.001, warmup 200, cosine, clip 5.0, betas (0.9, 0.95), eps 1e-6, `GC=False`,
+  deterministic, dropout removed, `save_strategy=no` (final root export).
+- Both used `DATALOADER_PIN_MEMORY=False` after a host pin-memory OOM
+  (`aclrtMallocHostWithCfg`) on a51 at step 2 in the first attempt.
+
+a51 — original scene sampler (pre-11-26 recipe), seed 42:
+- `PAIR_SAMPLING=0`, `nuplan_pair_sampling=False`: unmodified scene-dataset sampler, random
+  scene order (HF `RandomSampler`) and random valid anchor within each scene; no scene
+  grouping, no disjoint-2VA, no bucket order.
+- Run dirs: `/data2/lmc/mxfp8_hybrid_20261217/pt_hybrid168_origscenesampler_s42` (pretrain)
+  and `/data2/lmc/mxfp8_hybrid_20261217/sft_hybrid168_origscenesampler_s42` (SFT, init from
+  the pretrain export).
+
+a52 — band-2 43/43 disjoint-2VA chain, seed 43:
+- `PAIR_SAMPLING=1 DATA_SEED=42 PAIR_SAMPLING_MODE=disjoint_2va ORDER_SEED=43
+  NUPLAN_PAIR_SAMPLES=768000 PAIR_ORDER_MODE=bucket
+  PAIR_ORDER_BUCKET_FILE=/mnt/sfs_turbo/lmc/amaxscan_20261212/order_band2_8k_s43.npy`,
+  model seed 43. Logs record `mode=disjoint_2va`, `samples=768000` and the bucket-order file.
+- Run dirs: `/data2/lmc/mxfp8_hybrid_20261217/pt_hybrid168_band2_s43_o43` (pretrain) and
+  `/data2/lmc/mxfp8_hybrid_20261217/sft_hybrid168_band2_s43_o43` (SFT, init from the pretrain
+  export).
+
+### Results
+
+| Node | Chain | Stage | Steps / exit | Runtime | `train_loss` | Final step loss |
+|---|---|---|---|---:|---:|---:|
+| a51 | orig scene sampler, s42 | pretrain | 8000/8000, `TRAIN_EXIT=0` | 19,959.10 s (5h32m39s) | 1.5501 | 1.1859 |
+| a51 | orig scene sampler, s42 | SFT | 4000/4000, `TRAIN_EXIT=0` | 6,296.36 s (1h44m56s) | 1.4944 | 1.4519 |
+| a52 | band-2 43/43 disjoint-2VA, s43 | pretrain | 8000/8000, `TRAIN_EXIT=0` | 19,944.56 s (5h32m24s) | 1.4825 | 0.7100 |
+| a52 | band-2 43/43 disjoint-2VA, s43 | SFT | 4000/4000, `TRAIN_EXIT=0` | 6,228.88 s (1h43m48s) | 1.4974 | 1.5025 |
+
+Both SFT exports contain two safetensors shards (4.7G + 1.7G), `model.safetensors.index.json`,
+and the full processor/config set (`configuration.json`, `video_preprocessor_config.json`,
+`chat_template.json` copied from the pretrain dir, plus tokenizer/processor files).
+
+**Evals.**
+- a51 SFT full navtest eval started 08:46 CST (waited on the full-eval lock until 09:07),
+  and was cancelled on request at 09:12 CST after 3,966/12,146 scene JSONs. No PDMS. The
+  partial output dir was renamed to
+  `/mnt/sfs_turbo/zyc/drivevla-w0-zyc/navsim_workspace/eval_sft_hybrid168_origscenesampler_s42_full.cancelled_20261217_0912`;
+  the lockdir was released and all NPUs freed.
+- a52 SFT full navtest eval completed 09:07:13 CST: **PDMS = 0.8479457** (`succ=12146`),
+  eval dir `/mnt/sfs_turbo/zyc/drivevla-w0-zyc/navsim_workspace/eval_sft_hybrid168_band2_s43_o43_full`
+  (36,438 JSONs). Markers:
+  `/data2/lmc/ops_mxfp8_hybrid_20261217/sft_hybrid168_band2_s43_o43.pdms` (value
+  `0.8479457179274031`) and `/data2/lmc/ops_mxfp8_hybrid_20261217/a52.DONE`.
+
+**Operational.**
+- First attempts launched 00:22–00:30 CST on shared SFS and died at 01:19 CST when
+  `/mnt/sfs_turbo` hit 0 free; both chains were relaunched from scratch at 01:26 CST on
+  node-local `/data2` (`OPS=/data2/lmc/ops_mxfp8_hybrid_20261217`,
+  `RUNS=/data2/lmc/mxfp8_hybrid_20261217`). No partial pretrain was reused.
+- Launcher: `/mnt/sfs_turbo/lmc/ops_mxfp8_hybrid_20261217/run_mxfp8_hybrid_chain_20261217.sh
+  <a51|a52>`; logs `a51.log`, `a51_pt.out`, `a51_sft.out` (and same for a52) under
+  `/data2/lmc/ops_mxfp8_hybrid_20261217/`; guards spawn inside the launcher and had no
+  foreign-kill entries.
+- Monitor task `scheduled-task:command:mcp:a94b046f-069d-46c5-b6c5-c7c826006e3e:schedule-task:mxfp8-hybrid-20261217-monitor-20m`
+  was disabled on 2026-12-17 after the a51 eval cancellation.
