@@ -5063,3 +5063,52 @@ and the full processor/config set (`configuration.json`, `video_preprocessor_con
   foreign-kill entries.
 - Monitor task `scheduled-task:command:mcp:a94b046f-069d-46c5-b6c5-c7c826006e3e:schedule-task:mxfp8-hybrid-20261217-monitor-20m`
   was disabled on 2026-12-17 after the a51 eval cancellation.
+
+## 2026-12-17 — MXFP8 hybrid-168 aligned NAVSIM SFT + full navtest vs `aligned_bf16`
+
+**Paths.**
+- MXFP8 run dir (node-local on ott9-a54):
+  `/data2/lmc/mxfp8_hybrid_20261217/aligned_mxfp8_hybrid_168`
+  (`train.log`, `trainer_state.json`, `training_args.bin`,
+  `model-00001-of-00002.safetensors` 4.7G, `model-00002-of-00002.safetensors` 1.7G,
+  `model.safetensors.index.json` 149K, and the full processor/config set:
+  `configuration.json`, `video_preprocessor_config.json`, `chat_template.json`,
+  `chat_template.jinja`, `preprocessor_config.json`, `config.json`, `generation_config.json`,
+  tokenizer files).
+- BF16 counterpart run dir: `/mnt/sfs_turbo/zyc/drivevla-w0-zyc/runs/aligned_bf16`
+  (the 2026-11-12 aligned-family base-model NAVSIM SFT; PDMS 0.81203).
+- Eval dir: `/mnt/sfs_turbo/zyc/drivevla-w0-zyc/navsim_workspace/eval_aligned_mxfp8_hybrid_168_full`
+  (36,438 JSONs, 12,146 scored scenes).
+- Markers: `/data2/lmc/ops_mxfp8_hybrid_20261217/aligned_mxfp8_hybrid_168.pdms`
+  (`0.8091932684400399`) and `/data2/lmc/ops_mxfp8_hybrid_20261217/aligned_sft.DONE`.
+- Code: branch `qwen-mxfp8` @ `5f0daf1`, landed at
+  `/mnt/sfs_turbo/lmc/DriveVLA-W0-mxfp8`; container `mxfp8-w0` on ott9-a54 (created from
+  `cann:9.2.0-950-openeuler24.03-py3.12`, with container-local patched `/opt/FSDPTurbo`).
+
+**Recipe (aligned with `aligned_bf16`; only quantisation changed from the E4M3 run to hybrid).**
+`navsim2va_ross`, official trainval pickle
+`/mnt/sfs_turbo/zjj/datasets/DriveVLA-W0/navsim_emu_vla_256_144_trainval_pre_1s.pkl`, base
+`Qwen3-VL-2B-Instruct`, 8 NPUs x bs 6 x ga 1 (gbs 48), 4,000 steps, `scripts/sft/zero1.json`,
+lr 1e-5, wd 0.001, warmup 200, cosine, clip 5.0, betas (0.9, 0.95), eps 1e-6, `GC=False`,
+seed 42, deterministic, dropout removed, `DATALOADER_PIN_MEMORY=False`, logging every step.
+**MXFP8 = hybrid**: E4M3 inputs/weights, E5M2 gradients, block size 32, E8M0 scales, applied to
+`model.language_model.layers.`, ignoring `lm_head,o_proj` -> **168 Linear quantised**
+(329 BF16), count self-check passed.
+
+**Result.**
+- SFT: 4000/4000, `TRAIN_EXIT=0`, completed 2026-12-17 15:00:53 CST;
+  `train_runtime = 6232.2442 s` (1 h 43 m 52 s, 1.52 s/it), `train_loss = 2.3880485`,
+  final-step loss `1.8948`, final lr `1.7087e-12`, epoch `1.86`.
+- Full navtest eval: `succ=12146`, **PDMS = 0.8091932684400399**.
+- BF16 counterpart (`aligned_bf16`) PDMS = **0.81203**; MXFP8 hybrid-168 is **−0.28 pd**
+  vs BF16. The E4M3 single-stage arm `aligned_mxfp8_e4m3_168` (run dir
+  `/mnt/sfs_turbo/zyc/drivevla-w0-zyc/runs/aligned_mxfp8_e4m3_168`) was loss-only with no
+  full navtest eval.
+
+**Operational.** Launcher
+`/data2/lmc/ops_mxfp8_hybrid_20261217/run_mxfp8_hybrid_aligned_sft_20261217.sh` on a54
+(tmux `mxfp8-hybrid-aligned` started 13:15:32 CST immediately after container/env prep;
+no NPU reclaim was needed). Logs under `/data2/lmc/ops_mxfp8_hybrid_20261217/`:
+`aligned_sft.log`, `aligned_sft.out`, `aligned_sft_eval.out`, `aligned_sft.guard.log`.
+The 5-minute monitor task `scheduled-task:7bf02bd3-2557-48c4-aa69-4fd43087561a`
+was disabled on completion (15:23:22 CST).
