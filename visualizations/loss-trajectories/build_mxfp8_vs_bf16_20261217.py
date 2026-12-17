@@ -1,10 +1,11 @@
 """2026-12-16/17 MXFP8 batch: three loss trajectories vs their BF16 counterparts.
 
 Uses the same three-panel layout as grouped-bf16-vs-grouped-cts196-s43.png
-(full run with thin per-step + thick EMA 0.99, tail zoom, EMA 0.99 difference
-against the BF16 reference from step 200). The two full chains have one row per
-stage (pretrain 8,000 then SFT 4,000); the single-stage SFT comparison has one
-row.
+(full run with thin per-step + thick EMA 0.99, tail zoom, EMA 0.9 relative
+error against the BF16 reference from step 200). The third panel is the EMA 0.9
+of the per-step relative error (L_mxfp8 - L_bf16) / L_bf16, in percent. The two
+full chains have one row per stage (pretrain 8,000 then SFT 4,000); the
+single-stage SFT comparison has one row.
 
 Outputs:
   mxfp8-e4m3-168-vs-aligned-bf16-sft.png
@@ -138,19 +139,23 @@ def plot_row(
     )
     ax_zoom.legend(loc="lower left", frameon=False)
 
-    diff = [mx_ema[i] - bf_ema[i] for i in range(199, total_steps)]
+    rel_err = [
+        100.0 * (mx_value - bf_value) / bf_value
+        for mx_value, bf_value in zip(mx_values, bf_values)
+    ]
+    rel_err_ema = ema(rel_err, alpha=0.9)
     ax_diff.plot(
         steps[199:],
-        diff,
+        rel_err_ema[199:],
         color="tab:red",
         linewidth=1.8,
-        label=f"{mxfp8_label} - {bf16_label}  end {diff[-1]:+.5f} nats",
+        label=f"EMA 0.9 rel err end {rel_err_ema[-1]:+.3f}%",
     )
     ax_diff.axhline(0.0, color="black", linewidth=0.8)
-    span = max(max(abs(value) for value in diff), 1e-5)
+    span = max(max(abs(value) for value in rel_err_ema[199:]), 1e-5)
     ax_diff.set_ylim(-1.35 * span, 1.35 * span)
     ax_diff.set_title(
-        prefix + f"EMA 0.99 difference vs {bf16_label} (from step 200)",
+        prefix + f"EMA 0.9 relative error vs {bf16_label} (from step 200)",
         fontsize=12,
     )
     ax_diff.legend(loc="lower left", frameon=False)
@@ -160,7 +165,7 @@ def plot_row(
         ax.set_xlabel("step")
     ax_full.set_ylabel("total loss")
     ax_zoom.set_ylabel("total loss")
-    ax_diff.set_ylabel("EMA loss difference (nats)")
+    ax_diff.set_ylabel("EMA 0.9 relative error (%)")
 
 
 def save_figure(fig, out_dir: Path, slug: str) -> Path:
