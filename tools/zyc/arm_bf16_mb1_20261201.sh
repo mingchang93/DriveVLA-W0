@@ -101,6 +101,7 @@ kill_npu_holders() {
 pretrain() {   # $1=tag $2=expect_steps $3=expect_samples, then KEY=VALUE...
   local tag=$1 expect_steps=$2 expect_samples=$3; shift 3
   local out=$RUNS/pt_$tag
+  local ex steps
   local -a e=(
     MODEL="$MODEL" GC=False NPROC=8 LOGSTEP=1 DATALOADER_PIN_MEMORY=False
     SAVE_STRATEGY=steps SAVE_STEPS=1000
@@ -113,14 +114,19 @@ pretrain() {   # $1=tag $2=expect_steps $3=expect_samples, then KEY=VALUE...
 
   STAGE="pt_$tag"
   if [ -e "$out" ]; then
-    local ex steps
     ex=$(grep -aoE 'TRAIN_EXIT=[0-9]+' "$out/train.log" 2>/dev/null | tail -1 || true)
     steps=$(tr -d '\r' <"$out/train.log" 2>/dev/null | grep -c learning_rate || true)
     if [ "$ex" = "TRAIN_EXIT=0" ] && [ "$steps" = "$expect_steps" ]; then
       say "$tag already completed ($steps steps); skipping"
       return 0
     fi
-    die "output exists and is not complete: $out"
+    if compgen -G "$out/checkpoint-*" >/dev/null; then
+      [ ! -f "$out/train.log" ] ||
+        mv "$out/train.log" "$out/train.log.attempt-$(date '+%Y%m%d_%H%M%S')"
+      say "$tag resuming from latest checkpoint in $out"
+    else
+      die "output exists without a resumable checkpoint: $out"
+    fi
   fi
   [ "$(occupied)" -eq 0 ] || die "NPUs occupied before $tag: $(npu_pids | tr '\n' ' ')"
   say ">>> $tag  ($*)"
@@ -128,7 +134,7 @@ pretrain() {   # $1=tag $2=expect_steps $3=expect_samples, then KEY=VALUE...
     bash tools/zyc/run_stage1_pretrain_seed.sh >"$OPS/$tag.out" 2>&1
   local rc=$?
 
-  local ex steps samples quant bf16
+  local samples quant bf16
   ex=$(grep -aoE 'TRAIN_EXIT=[0-9]+' "$out/train.log" | tail -1)
   steps=$(grep -ac learning_rate "$out/train.log")
   samples=$(grep -aoE "samples=[0-9]+" "$out/train.log" | head -1)

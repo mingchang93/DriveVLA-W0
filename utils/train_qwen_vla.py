@@ -95,7 +95,48 @@ class RossTrainer(Trainer):
         if self._strip_ross_keys:
             for k in _ROSS_ONLY_KEYS:
                 inputs.pop(k, None)
-        return super().compute_loss(model, inputs, return_outputs=return_outputs, **kw)
+        _ps = os.environ.get("PS_LOSS_CSV")
+        if not _ps:
+            return super().compute_loss(model, inputs, return_outputs=return_outputs, **kw)
+        loss, outputs = super().compute_loss(model, inputs, return_outputs=True, **kw)
+        try:
+            import csv as _csv
+            import torch as _t
+            import torch.nn.functional as _F
+            labels = inputs.get("labels")
+            logits = getattr(outputs, "logits", None)
+            if labels is not None and logits is not None and logits.dim() == 3:
+                b, l, v = logits.shape
+                flat = logits.reshape(b * l, v)
+                lab = labels.reshape(b * l)
+                per = []
+                cnts = []
+                for bi in range(b):
+                    start_i = bi * l
+                    logit_rows = flat[start_i:start_i + l - 1]
+                    lab_rows = lab[start_i + 1:start_i + l]
+                    acc = 0.0
+                    cnt = 0
+                    for j in range(0, l - 1, 512):
+                        ce = _F.cross_entropy(
+                            logit_rows[j:j + 512].float(),
+                            lab_rows[j:j + 512],
+                            ignore_index=-100, reduction="none")
+                        m = lab_rows[j:j + 512].ne(-100)
+                        acc += float(ce[m].sum())
+                        cnt += int(m.sum())
+                    per.append(acc / cnt if cnt else float("nan"))
+                    cnts.append(cnt)
+                step = int(os.environ.get("PS_STEP", "0"))
+                rank = int(os.environ.get("RANK", "0"))
+                with open(_ps, "a", newline="") as f:
+                    w = _csv.writer(f)
+                    for i, val in enumerate(per):
+                        w.writerow([(step + 1) * 100 + rank, i, "%.6f" % val, cnts[i]])
+                os.environ["PS_STEP"] = str(step + 1)
+        except Exception as e:
+            print("[ps_loss] dump failed: %r" % (e,))
+        return (loss, outputs) if return_outputs else loss
 
     def _log_mean_and_reset(self):
         if self._acc_n == 0:
@@ -534,6 +575,15 @@ def train():
     
     # Setup model and tokenizer (includes all training configuration)
     model, tokenizer, image_processor, model_type = setup_vla_model_and_tokenizer(model_args, training_args)
+
+    # Per-sample shared-scale probe (P2). Hooks only; no model surgery, so it
+    # works for both bf16 and HiF8 checkpoints. Enabled by VLA_SHARED_SCALE_PROBE.
+    if os.environ.get("VLA_SHARED_SCALE_PROBE"):
+        try:
+            from models.quant.shared_scale_probe import attach as _attach_shared_scale
+            _attach_shared_scale(model)
+        except Exception as _e:
+            rank0_print("[shared-scale-probe] attach failed: %r" % (_e,))
     
     # Setup data
     data_args = setup_vla_data_args(data_args, image_processor, model_type)

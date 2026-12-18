@@ -336,9 +336,17 @@ LAYER_FROM = int(os.environ.get("HIF8_LAYER_FROM", "0") or 0)
 LAYER_WIN = int(os.environ.get("HIF8_LAYER_WIN", "0") or 0)
 LAYER_ROLES = tuple(t.strip() for t in
                     os.environ.get("HIF8_LAYER_ROLES", "g,w").split(",") if t.strip())
+LAYER_PER_SAMPLE = os.environ.get("HIF8_LAYER_PER_SAMPLE", "0").strip() == "1"
+PROBE_BS = int(os.environ.get("PROBE_BS", "12") or 12)
+_LABELS_RAW = os.environ.get("HIF8_PROBE_LABELS", "").strip()
+LAYER_LABEL_RE = None
+if _LABELS_RAW:
+    import re as _re
+    LAYER_LABEL_RE = _re.compile(_LABELS_RAW)
 # 两个开关任一开启都要让量化器调 record()，所以对外暴露 ON 而不是改两处判定
 ON = ENABLED or bool(LAYER_PATH)
 _LAYER_HEAD = "step,role,label,numel,used,real,ratio,gnorm,zero_frac,zero_rows,ovr"
+_LAYER_HEAD_PS = "step,rank,sample,role,label,numel,used,real,ratio"
 _lfh = {"f": None}
 _step = {"n": -1}
 
@@ -352,7 +360,7 @@ def _layer_out():
     if _lfh["f"] is None:
         f = io.open(LAYER_PATH, "a", encoding="utf-8", newline="\n")
         if f.tell() == 0:
-            f.write(_LAYER_HEAD + "\n")
+            f.write((_LAYER_HEAD_PS if LAYER_PER_SAMPLE else _LAYER_HEAD) + "\n")
         _lfh["f"] = f
     return _lfh["f"]
 
@@ -362,6 +370,8 @@ def _layer_record(role, label, x, scale, dst_max):
     默认 EVERY=25 摊到 1/25 步；WIN 是给「某段密集采样」用的一次性开关。"""
     st = _step["n"]
     if st < 0 or st < LAYER_FROM or role not in LAYER_ROLES:
+        return
+    if LAYER_LABEL_RE is not None and not LAYER_LABEL_RE.search(label):
         return
     # 只有一个 rank 写，沿用 HIF8_PROBE_RANK（默认 0；-1 = 所有 rank 各写各的）
     if ONLY_RANK >= 0 and _rank() != ONLY_RANK:
@@ -380,6 +390,20 @@ def _layer_record(role, label, x, scale, dst_max):
             else:
                 sc = torch.tensor([float(scale)], dtype=torch.float32,
                                   device=t.device)
+            if LAYER_PER_SAMPLE and t.numel() % PROBE_BS == 0:
+                n_elem = t.numel() // PROBE_BS
+                flat = t.reshape(PROBE_BS, n_elem)
+                nmax = flat.abs().amax(dim=1).to(torch.float32)
+                av = nmax.cpu().tolist()
+                scv = float(sc.reshape(-1)[0])
+                out = _layer_out()
+                for i in range(PROBE_BS):
+                    r = av[i] / float(dst_max)
+                    out.write("%d,%d,%d,%s,%s,%d,%.6e,%.6e,%.6f\n"
+                              % (st, _rank(), i, role, label, n_elem, scv, r,
+                                 (scv / r) if r else 0.0))
+                out.flush()
+                return
             a = t.abs()
             z = t == 0
             if t.dim() >= 2:
