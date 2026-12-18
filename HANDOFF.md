@@ -5133,3 +5133,80 @@ no NPU reclaim was needed). Logs under `/data2/lmc/ops_mxfp8_hybrid_20261217/`:
 `aligned_sft.log`, `aligned_sft.out`, `aligned_sft_eval.out`, `aligned_sft.guard.log`.
 The 5-minute monitor task `scheduled-task:7bf02bd3-2557-48c4-aa69-4fd43087561a`
 was disabled on completion (15:23:22 CST).
+
+## 2026-12-18 — MXFP8 hybrid-168 NAVSIM SFT from BF16 nuPlan 8k (`pt_ptlr5e5`) + full navtest
+
+**Task.** Run NAVSIM 2VA SFT from the old BF16 nuPlan 8k export `pt_ptlr5e5` (seed 42,
+pre-11-26 original scene sampler) with MXFP8 hybrid, using the same SFT recipe as the
+2026-12-17 afternoon `aligned_mxfp8_hybrid_168` run, then full navtest eval. The arm was
+armed on `ott9-a51` at 2026-12-17 17:52 CST with gate 2026-12-18 04:00:00 CST and
+completed both stages before the 09:00 CST deadline.
+
+**Paths.**
+- MXFP8 run dir (node-local on ott9-a51): `/data2/lmc/mxfp8_hybrid_20261217/sft_ptlr5e5_hybrid168_s42`
+  (`train.log`, `trainer_state.json`, `training_args.bin`,
+  `model-00001-of-00002.safetensors` 4.7G, `model-00002-of-00002.safetensors` 1.7G,
+  `model.safetensors.index.json` 149K, plus `configuration.json`,
+  `video_preprocessor_config.json`, `chat_template.json`, `preprocessor_config.json` and the
+  tokenizer files).
+- Init checkpoint: `/mnt/sfs_turbo/zyc/drivevla-w0-zyc/runs/pt_ptlr5e5` (BF16 nuPlan 8k root
+  export, seed 42, pre-11-26 original scene sampler).
+- Corresponding BF16 arm run dir: `/mnt/sfs_turbo/zyc/drivevla-w0-zyc/runs/sft_ptlr5e5`
+  (BF16 NAVSIM SFT initialized from `pt_ptlr5e5`; eval PDMS 0.854730).
+- Eval dir: `/mnt/sfs_turbo/zyc/drivevla-w0-zyc/navsim_workspace/eval_sft_ptlr5e5_hybrid168_s42_full`
+  (36,438 JSONs, 12,146 scored scenes).
+- Markers: `/data2/lmc/ops_mxfp8_hybrid_20261217/sft_ptlr5e5_hybrid168_s42.pdms`
+  (`0.8541095613888593`) and `/data2/lmc/ops_mxfp8_hybrid_20261217/sft_ptlr5e5_hybrid168_s42.DONE`.
+- Launcher: `/data2/lmc/ops_mxfp8_hybrid_20261217/run_mxfp8_hybrid_sft_ptlr5e5_20261218.sh`
+  (tmux `mxfp8-sft-ptlr5e5`, node a51); logs under
+  `/data2/lmc/ops_mxfp8_hybrid_20261217/`: `sft_ptlr5e5_hybrid168_s42.log`,
+  `sft_ptlr5e5_hybrid168_s42.pane.log`, `sft_ptlr5e5_hybrid168_s42.out`,
+  `sft_ptlr5e5_hybrid168_s42_eval.out`, `sft_ptlr5e5_hybrid168_s42.guard.log`.
+- Code: branch `qwen-mxfp8` at `/mnt/sfs_turbo/lmc/DriveVLA-W0-mxfp8` (HEAD `a8bb31c6` at
+  run time; SFT launcher/training code unchanged from `5f0daf1`), container `mxfp8-w0` on
+  ott9-a51.
+
+**Recipe (same as `aligned_mxfp8_hybrid_168`, only init checkpoint changed).**
+`navsim2va_ross`, official trainval pickle
+`/mnt/sfs_turbo/zjj/datasets/DriveVLA-W0/navsim_emu_vla_256_144_trainval_pre_1s.pkl`,
+8 NPUs x bs 6 x ga 1 (gbs 48), 4,000 steps, `scripts/sft/zero1.json`, lr 1e-5, wd 0.001,
+warmup 200, cosine, clip 5.0, betas (0.9, 0.95), eps 1e-6, `GC=False`, seed 42,
+deterministic, dropout removed, `DATALOADER_PIN_MEMORY=False`, logging every step.
+**MXFP8 = hybrid**: E4M3 inputs/weights, E5M2 gradients, block size 32, E8M0 scales, applied
+to `model.language_model.layers.`, ignoring `lm_head,o_proj` -> **168 Linear quantised**
+(329 BF16), count self-check passed.
+
+**Result.**
+- SFT: 4000/4000, `TRAIN_EXIT=0`, completed 2026-12-18 05:46:27 CST;
+  `train_runtime = 6291.4679 s` (1h44m51s, 1.54 s/it), `train_loss = 1.4955942`,
+  final-step loss `1.4968`, final lr `1.7087e-12`, epoch `1.86`.
+- Full navtest eval: `succ=12146`, **PDMS = 0.8541095613888593**, completed 2026-12-18
+  06:08:16 CST (2h52m before the 09:00 deadline).
+- BF16 counterpart (`sft_ptlr5e5`, run dir `/mnt/sfs_turbo/zyc/drivevla-w0-zyc/runs/sft_ptlr5e5`)
+  PDMS = **0.854730**; MXFP8 hybrid-168 is **−0.000621 PDMS (−0.0621 pd, −0.073 % relative)**
+  vs BF16.
+
+**PDMS sub-metrics** (means x100 over the same 12,146 valid scenes; CSV
+`exp/eval_sft_ptlr5e5_hybrid168_s42_full/2026.12.17.22.03.03/2026.12.17.22.08.12.csv`
+vs BF16 `exp/eval_ptlr5e5_full/2026.11.14.17.18.31/2026.11.14.17.23.33.csv`):
+
+| Metric | BF16 `sft_ptlr5e5` | MXFP8 hybrid-168 | Delta (pp) |
+|---|---:|---:|---:|
+| **PDMS** (`score`) | **85.4730** | **85.4110** | **-0.0621** |
+| NC `no_at_fault_collisions` | 98.4933 | 98.4069 | -0.0864 |
+| DAC `drivable_area_compliance` | 93.6440 | 93.6852 | +0.0412 |
+| DDC `driving_direction_compliance` | 97.8553 | 97.9541 | +0.0988 |
+| EP `ego_progress` | 79.1506 | 79.0984 | -0.0521 |
+| TTC `time_to_collision_within_bound` | 95.0766 | 94.9531 | -0.1235 |
+| Comfort | 100.0000 | 99.9918 | -0.0082 |
+
+**Loss trajectory.** `visualizations/loss-trajectories/mxfp8-hybrid168-sft-from-ptlr5e5-vs-bf16.png`
+(same three-panel layout as `grouped-bf16-vs-grouped-cts196-s43.png`: full run log
+loss with thin per-step + thick EMA 0.99, 2500-4000 zoom, relative error of EMA 0.9
+vs BF16 from step 200). EMA 0.99 end: BF16 1.3477 vs MXFP8 1.3527 (+0.00497 nats,
++0.369 % rel); EMA 0.9 relative-error panel: mean +0.196 %, endpoint +0.390 %.
+
+**Operational.** At the 04:00 gate all 8 NPUs were free; no reclaim, restart, or failure
+occurred. The 20-minute monitor task
+`scheduled-task:command:mcp:bf5cfe5b-56d6-4d48-b7fd-01fd17c695e6:schedule-task:monitor-mxfp8-sft-ptlr5e5-20261218`
+was disabled on completion (06:08 CST).

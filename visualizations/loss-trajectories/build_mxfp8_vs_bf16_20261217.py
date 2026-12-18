@@ -14,6 +14,9 @@ Outputs:
       aligned_mxfp8_e4m3_168 vs aligned_bf16 (NAVSIM SFT, 4,000 steps)
   mxfp8-hybrid168-aligned-vs-bf16.png
       aligned_mxfp8_hybrid_168 vs aligned_bf16 (NAVSIM SFT, 4,000 steps)
+  mxfp8-hybrid168-sft-from-ptlr5e5-vs-bf16.png
+      sft_ptlr5e5_hybrid168_s42 vs sft_ptlr5e5 (NAVSIM SFT from BF16 nuPlan
+      8k pt_ptlr5e5, 4,000 steps)
   mxfp8-hybrid168-origscenesampler-s42-vs-bf16.png
       pt/sft_hybrid168_origscenesampler_s42 vs pt_ptlr5e5 -> sft_ptlr5e5
   mxfp8-hybrid168-band2-s43-o43-vs-bf16.png
@@ -31,6 +34,8 @@ directory per run name, each holding train.log copied from the box:
       aligned_mxfp8_hybrid_168/train.log
     ott9-a51:/data2/lmc/mxfp8_hybrid_20261217/
       {pt,sft}_hybrid168_origscenesampler_s42/train.log
+    ott9-a51:/data2/lmc/mxfp8_hybrid_20261217/
+      sft_ptlr5e5_hybrid168_s42/train.log
     ott9-a52:/data2/lmc/mxfp8_hybrid_20261217/
       {pt,sft}_hybrid168_band2_s43_o43/train.log
 """
@@ -254,6 +259,42 @@ def build_aligned_hybrid_single_stage(root: Path, out_dir: Path) -> Path:
     return save_figure(fig, out_dir, "mxfp8-hybrid168-aligned-vs-bf16")
 
 
+def build_ptlr5e5_sft_hybrid_single_stage(root: Path, out_dir: Path) -> Path:
+    total_steps = 4000
+    bf_values = read_losses(root, "sft_ptlr5e5", total_steps)
+    mx_values = read_losses(root, "sft_ptlr5e5_hybrid168_s42", total_steps)
+    bf_end = ema(bf_values)[-1]
+    mx_end = ema(mx_values)[-1]
+    delta = mx_end - bf_end
+    rel = delta / bf_end
+
+    fig, axes = plt.subplots(1, 3, figsize=(19.5, 5.6))
+    fig.patch.set_facecolor("white")
+    fig.suptitle(
+        "NAVSIM SFT from BF16 nuPlan 8k pt_ptlr5e5 · BF16 vs MXFP8 hybrid-168 "
+        "(168 Linears quantised)\n"
+        "bs 6 x 8 = gbs 48 · seed 42 · 4,000 steps · lr 1e-5, warmup 200, cosine\n"
+        f"MXFP8 hybrid: E4M3 inputs/weights, E5M2 gradients · "
+        f"PDMS: BF16 0.854730 · MXFP8 0.854110 (−0.0621 pd, −0.073 % rel) · "
+        f"EMA 0.99 end BF16 {bf_end:.4f} · MXFP8 {mx_end:.4f} "
+        f"({delta:+.5f} nats, {rel * 100:+.3f} % rel)",
+        fontsize=14,
+    )
+    plot_row(
+        axes,
+        root,
+        "",
+        total_steps,
+        2500,
+        "sft_ptlr5e5",
+        "sft_ptlr5e5_hybrid168_s42",
+        "MXFP8 hybrid-168",
+        "BF16 pt_ptlr5e5",
+    )
+    fig.tight_layout(rect=(0, 0, 1, 0.88))
+    return save_figure(fig, out_dir, "mxfp8-hybrid168-sft-from-ptlr5e5-vs-bf16")
+
+
 def build_chain(
     root: Path,
     out_dir: Path,
@@ -301,6 +342,7 @@ def main() -> None:
     outputs = [
         build_e4m3_single_stage(args.root, args.out_dir),
         build_aligned_hybrid_single_stage(args.root, args.out_dir),
+        build_ptlr5e5_sft_hybrid_single_stage(args.root, args.out_dir),
         build_chain(
             args.root,
             args.out_dir,
