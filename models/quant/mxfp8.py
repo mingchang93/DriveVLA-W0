@@ -25,6 +25,7 @@ SMALL_LINEAR_DIM = 64   # 对应 FSDPTurbo 的 _SMALL_LINEAR_DIM / _SMALL_LINEAR
 # 与 FSDPTurbo Format 枚举里的 MX 两种格式对应（E4M3 / HYBRID）。
 # HIF8 不走 MX 路径（dual-axis kernel 拒绝 hifloat8），W4A8 不是 MXFP8。
 FORMATS = ("e4m3", "hybrid")
+BACKENDS = ("npu", "deepgemm")
 
 
 def _load():
@@ -65,6 +66,7 @@ def convert_to_mxfp8(
     ignore=DEFAULT_IGNORE,
     quant_format="e4m3",
     min_features: int = SMALL_LINEAR_DIM,
+    backend: str = "npu",
 ):
     """把符合范围的 nn.Linear 原地换成 FSDPTurbo 的 MXLinear。
 
@@ -72,11 +74,19 @@ def convert_to_mxfp8(
     ignore:        fqn 里含这些子串之一就排除，优先级高于 apply
     quant_format:  e4m3 = 激活/权重/梯度全 e4m3；hybrid = 梯度 e5m2
     min_features:  in/out 任一小于它就跳过（口径同 hif8）
+    backend:       npu = 原 torch_npu.npu_quant_matmul 路径（默认）；
+                   deepgemm = 仅把 MXLinear 的矩乘切到 DeepGEMM-Ascend
     返回 (换掉的 fqn 列表, 被排除的 Linear fqn 列表)
     """
     fmt = str(quant_format or "").strip().lower()
     if fmt not in FORMATS:
         raise ValueError("--mxfp8 只支持 %s，收到 %r" % (" / ".join(FORMATS), quant_format))
+    backend = str(backend or "npu").strip().lower()
+    if backend not in BACKENDS:
+        raise ValueError("--mxfp8_backend 只支持 %s，收到 %r" % (" / ".join(BACKENDS), backend))
+    if backend == "deepgemm":
+        from models.quant.deepgemm_mx import install_deepgemm_backend
+        install_deepgemm_backend()
     if not mxfp8_available():
         raise RuntimeError(
             "MXFP8 不可用：需要可导入的 fsdp_turbo 包（其 ops.npu 需成功导入并注册 "
