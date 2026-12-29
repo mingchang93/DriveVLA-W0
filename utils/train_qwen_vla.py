@@ -400,7 +400,7 @@ def setup_vla_model_and_tokenizer(model_args, training_args):
                 "npu_dynamic_mx_quant_with_dual_axis / npu_quant_matmul / float8_e8m0fnu")
         _apply = _csv(getattr(model_args, "mxfp8_apply", "model.language_model.layers."))
         _ignore = _csv(getattr(model_args, "mxfp8_ignore", "lm_head,o_proj"))
-        _backend = str(getattr(model_args, "mxfp8_backend", "") or os.environ.get("MXFP8_BACKEND", "npu")).strip().lower()
+        _backend = str(getattr(model_args, "mxfp8_backend", "") or os.environ.get("MXFP8_BACKEND", "") or "npu").strip().lower()
         _conv, _skipped = _convert(model, apply=_apply, ignore=_ignore, quant_format=_mxfp8, backend=_backend)
         rank0_print("[MXFP8] 模式 %s 后端 %s：量化 %d 个 Linear（未量化 %d 个）"
                     % (_mxfp8, _backend, len(_conv), len(_skipped)))

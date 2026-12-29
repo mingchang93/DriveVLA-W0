@@ -33,8 +33,8 @@ class ModelArguments:
     mxfp8: str = field(default="")
     mxfp8_apply: str = field(default="model.language_model.layers.")
     mxfp8_ignore: str = field(default="lm_head,o_proj")
-    # MXFP8 矩乘后端：npu（默认，torch_npu.npu_quant_matmul）/ deepgemm（可选）
-    mxfp8_backend: str = field(default="npu")
+    # MXFP8 矩乘后端：空=读 MXFP8_BACKEND（未设则 npu）；可显式 npu / deepgemm
+    mxfp8_backend: str = field(default="")
     # 阶段开关:True=阶段一(联合损失,带扩散世界模型);False=阶段二(只动作损失)
     enable_world_model: bool = field(default=True)
 
