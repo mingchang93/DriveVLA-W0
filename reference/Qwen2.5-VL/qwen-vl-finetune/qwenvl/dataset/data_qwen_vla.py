@@ -546,8 +546,84 @@ class LazySupervisedNavsim2VAROSSDataset(Dataset):
         except Exception as e:
             raise e
 
+    def _get_mock_multi_image(self, scene) -> Dict[str, torch.Tensor]:
+        """Shape/perf-only mock sample with N images (strictly for profiling)."""
+        image_paths = scene["image_paths"]
+        all_images, all_grid_thw, raw_tensors = [], [], {}
+        raw_indices = {int(i) for i in scene.get("raw_vae_image_indices", [0, 1])}
+        for idx, path in enumerate(image_paths):
+            if self.return_raw_vae:
+                image_tensor, grid_thw, raw_tensor = self.process_image_unified(path)
+                if idx in raw_indices:
+                    raw_tensors[idx] = raw_tensor
+            else:
+                image_tensor, grid_thw = self.process_image_unified(path)
+            all_images.append(image_tensor)
+            all_grid_thw.append(grid_thw)
+
+        merge = self.data_args.image_processor.merge_size
+        grid_thw_merged = [int(t.prod()) // (merge * merge) for t in all_grid_thw]
+
+        user_action_tokens = wrapped_action_tokens = None
+        pre_user_action_tokens = pre_wrapped_action_tokens = None
+        if self.use_actions:
+            if "action" in scene:
+                user_action_tokens, wrapped_action_tokens = self.compute_action_tokens(
+                    actions=scene["action"],
+                    use_previous=self.use_previous_actions,
+                    cur_idx=self.cur_idx,
+                    future_len=self.future_nums,
+                )
+            if "pre_1s_action" in scene:
+                pre_user_action_tokens, pre_wrapped_action_tokens = self.compute_action_tokens(
+                    actions=scene["pre_1s_action"],
+                    use_previous=self.use_previous_actions,
+                    cur_idx=self.cur_idx,
+                    future_len=self.pre_future_nums,
+                )
+        action_segments, action_roles = self.build_action_segments(
+            pre_user_action_tokens, pre_wrapped_action_tokens,
+            user_action_tokens, wrapped_action_tokens,
+        )
+
+        data_dict = preprocess_qwen_2_visual_vla_sources(
+            sources=scene["sources"],
+            tokenizer=self.tokenizer,
+            grid_thw_image=grid_thw_merged,
+            action_segments=action_segments if action_segments else None,
+            action_roles=action_roles if action_roles else None,
+            return_masks=True,
+        )
+        if "image_token_masks" in data_dict:
+            # ROSS world-model expects T=2 frame groups; pick the requested spans.
+            idxs = [int(i) for i in scene.get("ross_image_mask_indices", [0, 1])]
+            data_dict["image_token_masks"] = data_dict["image_token_masks"][:, idxs, :, :]
+
+        position_ids, _ = self.get_rope_index(
+            merge,
+            data_dict["input_ids"],
+            image_grid_thw=torch.stack(all_grid_thw, dim=0),
+            video_grid_thw=None,
+            second_per_grid_ts=None,
+        )
+        data_dict["position_ids"] = position_ids
+        data_dict["attention_mask"] = [data_dict["input_ids"][0].size(0)]
+        data_dict["pixel_values"] = torch.cat(all_images, dim=0)
+        data_dict["image_grid_thw"] = torch.cat([g.unsqueeze(0) for g in all_grid_thw], dim=0)
+        if self.return_raw_vae:
+            ridx = [int(i) for i in scene.get("raw_vae_image_indices", [0, 1])]
+            raw0, raw1 = raw_tensors[ridx[0]], raw_tensors[ridx[1]]
+            raw_tensor = torch.zeros((2, 1) + tuple(raw0.shape), dtype=data_dict["pixel_values"].dtype)
+            raw_tensor[0, 0] = raw0
+            raw_tensor[1, 0] = raw1
+            data_dict["raw_pixel_values_vae"] = raw_tensor
+            data_dict["frame_image_counts"] = torch.tensor([1, 1], dtype=torch.long)
+        return data_dict
+
     def _get_item(self, i) -> Dict[str, torch.Tensor]:
         scene = self.data[i]
+        if "image_paths" in scene and "sources" in scene:
+            return self._get_mock_multi_image(scene)
         
         # Get text prompts
         if "text" in scene:
